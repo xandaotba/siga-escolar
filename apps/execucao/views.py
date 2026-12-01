@@ -310,8 +310,9 @@ def abrir_execucao(request, pregao_id):
         return redirect("execucao:execucao_pregao")
 
 
+@transaction.atomic
 def tela_lances(request, pregao_id, item_id):
-    pregao = get_object_or_404(Pregao, id=pregao_id)
+    pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
     item_atual = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
 
     # Processa o cancelamento antes de qualquer alteração automática de status
@@ -998,7 +999,7 @@ def finalizar_item(request, pregao, item_atual):
 
 @transaction.atomic
 def exercer_beneficio_me_epp(request, pregao_id, item_id, beneficio_id):
-    pregao = get_object_or_404(Pregao, id=pregao_id)
+    pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
     item_atual = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
     beneficio = get_object_or_404(
         BeneficioMEEPP.objects.select_related("fornecedor"),
@@ -1084,7 +1085,7 @@ def exercer_beneficio_me_epp(request, pregao_id, item_id, beneficio_id):
 
 @transaction.atomic
 def recusar_beneficio_me_epp(request, pregao_id, item_id, beneficio_id):
-    pregao = get_object_or_404(Pregao, id=pregao_id)
+    pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
     item_atual = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
     beneficio = get_object_or_404(
         BeneficioMEEPP.objects.select_related("fornecedor"),
@@ -1212,8 +1213,9 @@ def usuario_pode_alterar_lances_conferencia(request, pregao, item):
     return False
 
 
+@transaction.atomic
 def alterar_lance_conferencia(request, pregao_id, item_id, lance_id):
-    pregao = get_object_or_404(Pregao, id=pregao_id)
+    pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
     item = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
     lance = get_object_or_404(Lance, id=lance_id, pregao=pregao, pregao_item=item)
 
@@ -1262,8 +1264,9 @@ def alterar_lance_conferencia(request, pregao_id, item_id, lance_id):
     return redirect("execucao:tela_lances", pregao_id=pregao.id, item_id=item.id)
 
 
+@transaction.atomic
 def excluir_lance_conferencia(request, pregao_id, item_id, lance_id):
-    pregao = get_object_or_404(Pregao, id=pregao_id)
+    pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
     item = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
     lance = get_object_or_404(Lance, id=lance_id, pregao=pregao, pregao_item=item)
 
@@ -1512,13 +1515,14 @@ def conferencia_pregao(request, pregao_id):
     )
 
 
+@transaction.atomic
 def alterar_item_conferencia(request, pregao_id, item_id):
     """
     Reabre um item encerrado para conferência/correção de lances.
     Os lances e propostas já registrados são mantidos para edição/continuidade.
     O resultado anterior do item é removido, pois será recalculado ao finalizar novamente.
     """
-    pregao = get_object_or_404(Pregao, id=pregao_id)
+    pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
     item = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
 
     if pregao.status == Pregao.STATUS_FINALIZADO:
@@ -1588,8 +1592,9 @@ def fim_pregao(request, pregao_id):
     )
 
 
+@transaction.atomic
 def finalizar_pregao(request, pregao_id):
-    pregao = get_object_or_404(Pregao, id=pregao_id)
+    pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
 
     if request.method != "POST":
         return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)

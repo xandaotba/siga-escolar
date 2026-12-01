@@ -474,12 +474,189 @@ def _certame_permite_alterar_media_precos(pregao):
         )
     )
 
+def _pode_substituir_item_certame(user):
+    return _perfil_usuario_atual(user) == "administrador"
+
+
+def _vinculo_impede_substituicao(modelo, ids, permitidos=()):
+    """Bloqueia vínculos dependentes, inclusive os de outros aplicativos."""
+    if not ids:
+        return False
+    for relacao in modelo._meta.related_objects:
+        if not (relacao.one_to_many or relacao.one_to_one):
+            continue
+        if relacao.related_model in permitidos:
+            continue
+        if relacao.related_model._base_manager.filter(
+            **{f"{relacao.field.attname}__in": ids}
+        ).exists():
+            return True
+    return False
+
+
+def _dados_substituicao_item(pregao, item_id, destino_id=None, bloquear=False):
+    if pregao.tipo_certame != Pregao.TIPO_PREGAO_PRESENCIAL or pregao.status not in (
+        Pregao.STATUS_NAO_INICIADO, Pregao.STATUS_EM_ANDAMENTO,
+    ):
+        raise ValidationError("Substituição disponível somente para Pregão Presencial não iniciado ou em andamento.")
+
+    def consulta(modelo):
+        qs = modelo.objects.all()
+        return qs.select_for_update() if bloquear else qs
+
+    origem = consulta(Item).filter(pk=item_id).first()
+    if origem is None:
+        raise ValidationError("Produto de origem não encontrado.")
+    total = consulta(QuantitativoPregao).filter(pregao=pregao, item_id=item_id).first()
+    if total is None or total.quantidade <= 0:
+        raise ValidationError("O produto não possui quantitativo positivo neste certame.")
+    escolas = list(consulta(QuantitativoEscola).filter(pregao=pregao, item_id=item_id).order_by("pk"))
+    pi = consulta(PregaoItem).filter(pregao=pregao, item_id=item_id).first()
+    propostas = []
+    if pi is None:
+        if pregao.status == Pregao.STATUS_EM_ANDAMENTO:
+            raise ValidationError("Item da execução não encontrado. Nenhuma alteração foi realizada.")
+    else:
+        if pi.status not in (PregaoItem.STATUS_PENDENTE, PregaoItem.STATUS_EM_DISPUTA):
+            raise ValidationError("O item já foi concluído e não pode ser substituído.")
+        if pi.menor_lance is not None or pi.fornecedor_vencedor_id or pi.encerrado_em:
+            raise ValidationError("O item possui histórico de disputa ou encerramento.")
+        if _vinculo_impede_substituicao(PregaoItem, [pi.pk], (PropostaInicialItem,)):
+            raise ValidationError("O item possui lances, desistências, resultados, benefícios ME/EPP ou outros vínculos que impedem a substituição.")
+        propostas = list(consulta(PropostaInicialItem).filter(pregao_item=pi).order_by("pk"))
+        if any(prop.pregao_id != pregao.pk for prop in propostas):
+            raise ValidationError("Há propostas com vínculo inconsistente. Confira o certame.")
+        if pi.quantidade_total != total.quantidade:
+            raise ValidationError("O quantitativo da execução diverge do quantitativo do certame. Confira antes de substituir.")
+    if _vinculo_impede_substituicao(QuantitativoPregao, [total.pk]) or _vinculo_impede_substituicao(QuantitativoEscola, [q.pk for q in escolas]):
+        raise ValidationError("Há contratos ou outros registros vinculados aos quantitativos. A substituição foi bloqueada.")
+
+    destino = None
+    if destino_id is not None:
+        destino = consulta(Item).filter(pk=destino_id, ativo=True).first()
+        if destino is None or destino.pk == origem.pk:
+            raise ValidationError("Selecione outro produto ativo do cadastro.")
+        if origem.unidade_medida != destino.unidade_medida:
+            raise ValidationError("Os produtos precisam ter a mesma unidade de medida para preservar os quantitativos.")
+        if any(modelo.objects.filter(pregao=pregao, item_id=destino.pk).exists()
+               for modelo in (QuantitativoPregao, QuantitativoEscola, PregaoItem)):
+            raise ValidationError("O produto correto já possui vínculo com este certame. A operação não mescla itens.")
+    return origem, total, escolas, pi, propostas, destino
+
+
+def _assinatura_substituicao(pregao, dados):
+    origem, total, escolas, pi, propostas, destino = dados
+    def produto(item):
+        return [item.pk, item.nome_item, str(item.unidade_medida), item.descricao, item.ativo] if item else None
+    # Snapshot: uma conferência antiga não pode aprovar dados alterados posteriormente.
+    estrutura = [pregao.pk, pregao.status, produto(origem), produto(destino),
+        [total.pk, str(total.quantidade)],
+        [[q.pk, q.escola_id, str(q.quantidade)] for q in escolas],
+        [pi.pk, pi.ordem, pi.status, str(pi.media_preco), str(pi.quantidade_total)] if pi else None,
+        [[prop.pk, prop.fornecedor_id, prop.participa, prop.marca, str(prop.preco_inicial)] for prop in propostas]]
+    return hashlib.sha256(json.dumps(estrutura, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()
+
+
+def _substituir_item_certame(request, pregao_id, item_id):
+    """Fluxo administrativo dentro da rota já existente de quantitativos."""
+    if not _pode_substituir_item_certame(request.user):
+        return HttpResponse("Acesso permitido somente a administradores.", status=403)
+    url_voltar = f"{reverse('pregoes:quantitativo_pregao')}?pregao={pregao_id}"
+    url_revisar = f"{url_voltar}&substituir={item_id}"
+    pregao = get_object_or_404(Pregao, pk=pregao_id)
+    try:
+        if request.method == "POST" and request.POST.get("etapa") == "confirmar":
+            justificativa = request.POST.get("justificativa", "").strip()
+            if not justificativa or len(justificativa) > 2000 or request.POST.get("conferido") != "sim":
+                raise ValidationError("Confirme a conferência com o edital e informe uma justificativa de até 2.000 caracteres.")
+            try:
+                token = signing.loads(request.POST.get("token_substituicao", ""), salt="siga.substituicao.item.v1", max_age=1800)
+            except signing.BadSignature:
+                raise ValidationError("A conferência expirou ou é inválida. Revise novamente.")
+            if token.get("pregao") != pregao.pk or token.get("origem") != item_id or token.get("usuario") != request.user.pk:
+                raise ValidationError("Confirmação incompatível com o item ou usuário.")
+            with transaction.atomic():
+                pregao = Pregao.objects.select_for_update().get(pk=pregao.pk)
+                dados = _dados_substituicao_item(pregao, item_id, token["destino"], bloquear=True)
+                if not hmac.compare_digest(token["assinatura"], _assinatura_substituicao(pregao, dados)):
+                    raise ValidationError("Os dados mudaram após a conferência. Revise novamente.")
+                origem, total, escolas, pi, propostas, destino = dados
+                agora = timezone.now()
+                # Altera somente as FKs do produto: IDs dos registros, ordem,
+                # quantidade, média e propostas permanecem intactos.
+                QuantitativoPregao.objects.filter(pk=total.pk).update(item_id=destino.pk, atualizado_em=agora)
+                QuantitativoEscola.objects.filter(pk__in=[q.pk for q in escolas]).update(item_id=destino.pk, atualizado_em=agora)
+                if pi:
+                    PregaoItem.objects.filter(pk=pi.pk).update(item_id=destino.pk)
+                # O registro de auditoria integra a mesma transação. Se falhar,
+                # nenhuma substituição será gravada.
+                from apps.auditoria.models import RegistroAuditoria
+                RegistroAuditoria.objects.create(
+                    usuario=request.user,
+                    usuario_nome=(request.user.get_full_name() or request.user.get_username())[:255],
+                    usuario_username=request.user.get_username()[:150],
+                    acao=RegistroAuditoria.ACAO_EDICAO, modulo="pregoes",
+                    descricao=f"Substituição de item do certame {pregao}: {origem.nome_item} → {destino.nome_item}. Justificativa: {justificativa}",
+                    objeto_tipo="PregaoItem" if pi else "QuantitativoPregao",
+                    objeto_id=str(pi.pk if pi else total.pk), objeto_repr=str(pregao)[:255],
+                    metodo="POST", caminho=request.path[:500], view_name="pregoes:quantitativo_pregao",
+                    dados={"operacao": "substituir_item_certame", "pregao_id": pregao.pk,
+                           "item_anterior_id": origem.pk, "item_anterior_nome": origem.nome_item,
+                           "item_novo_id": destino.pk, "item_novo_nome": destino.nome_item,
+                           "pregao_item_id": pi.pk if pi else None, "ordem": pi.ordem if pi else None,
+                           "quantitativo_id": total.pk, "quantidade": str(total.quantidade),
+                           "media_preco": str(pi.media_preco) if pi and pi.media_preco is not None else None,
+                           "escolas": [{"id": q.pk, "escola_id": q.escola_id, "quantidade": str(q.quantidade)} for q in escolas],
+                           "propostas_ids": [prop.pk for prop in propostas], "justificativa": justificativa},
+                )
+            messages.success(request, f"Item substituído: {origem.nome_item} → {destino.nome_item}. Quantitativos, média, propostas e ordem preservados. Atualize as telas da execução antes de retomar a disputa.")
+            return redirect(url_voltar)
+
+        destino_id = None
+        if request.method == "POST":
+            if request.POST.get("etapa") != "revisar":
+                raise ValidationError("Etapa de substituição inválida.")
+            try:
+                destino_id = int(request.POST.get("destino", ""))
+            except (ValueError, TypeError):
+                raise ValidationError("Selecione o produto correto.")
+        dados = _dados_substituicao_item(pregao, item_id, destino_id)
+        origem, total, escolas, pi, propostas, destino = dados
+        ocupados = set()
+        for modelo in (QuantitativoPregao, QuantitativoEscola, PregaoItem):
+            ocupados.update(modelo.objects.filter(pregao=pregao).values_list("item_id", flat=True))
+        opcoes = Item.objects.filter(ativo=True, unidade_medida=origem.unidade_medida).exclude(pk__in=ocupados).order_by("nome_item", "pk")
+        token = signing.dumps({"pregao": pregao.pk, "origem": origem.pk, "destino": destino.pk,
+            "usuario": request.user.pk, "assinatura": _assinatura_substituicao(pregao, dados)}, salt="siga.substituicao.item.v1", compress=True) if destino else ""
+        return render(request, "pregoes/substituir_item_certame.html", {
+            "pregao": pregao, "origem": origem, "total": total, "escolas": escolas,
+            "pi": pi, "propostas": propostas, "destino": destino, "opcoes": opcoes,
+            "token_substituicao": token, "url_voltar": url_voltar, "url_revisar": url_revisar,
+            "digitais_pendentes": PropostaDigital.objects.filter(pregao=pregao, status=PropostaDigital.STATUS_FINALIZADA).count(),
+        })
+    except ValidationError as erro:
+        messages.error(request, " ".join(erro.messages))
+        return redirect(url_revisar if request.method == "POST" else url_voltar)
+    except IntegrityError:
+        messages.error(request, "Conflito de registros. Nenhuma substituição foi gravada. Confira os dados e tente novamente.")
+        return redirect(url_voltar)
+
+
+@transaction.atomic
 def quantitativo_pregao(request):
+    pode_substituir = _pode_substituir_item_certame(request.user)
+    if "substituir" in request.GET:
+        try:
+            pregao_id = int(request.GET.get("pregao", ""))
+            item_id = int(request.GET.get("substituir", ""))
+        except (ValueError, TypeError):
+            return HttpResponse("Certame ou item inválido.", status=400)
+        return _substituir_item_certame(request, pregao_id, item_id)
+    filtro = Q(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA) | Q(status=Pregao.STATUS_NAO_INICIADO)
+    if pode_substituir:
+        filtro |= Q(tipo_certame=Pregao.TIPO_PREGAO_PRESENCIAL, status=Pregao.STATUS_EM_ANDAMENTO)
     pregoes_lista = (
-        Pregao.objects.filter(
-            Q(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
-            | Q(status=Pregao.STATUS_NAO_INICIADO)
-        )
+        Pregao.objects.filter(filtro)
         .prefetch_related("municipios")
         .distinct()
         .order_by("-ano", "-numero")
@@ -489,14 +666,35 @@ def quantitativo_pregao(request):
     pregao = None
     itens = Item.objects.filter(ativo=True).order_by("nome_item")
     quantitativos_salvos = {}
+    somente_leitura = False
+    itens_substituiveis = set()
 
     if pregao_id:
-        pregao = get_object_or_404(Pregao, id=pregao_id)
+        consulta_pregao = Pregao.objects.select_for_update() if request.method == "POST" else Pregao.objects.all()
+        pregao = get_object_or_404(consulta_pregao, id=pregao_id)
+        somente_leitura = not _certame_permite_alterar_quantitativos(pregao)
+        if somente_leitura and (not pode_substituir or pregao.tipo_certame != Pregao.TIPO_PREGAO_PRESENCIAL or pregao.status != Pregao.STATUS_EM_ANDAMENTO):
+            messages.error(request, "Este certame não está disponível para edição de quantitativos.")
+            return redirect("pregoes:quantitativo_pregao")
 
         quantitativos_salvos = {
             q.item_id: q.quantidade
             for q in QuantitativoPregao.objects.filter(pregao=pregao)
         }
+        if somente_leitura:
+            itens = Item.objects.filter(pk__in=quantitativos_salvos).order_by("nome_item")
+        if pode_substituir and pregao.tipo_certame == Pregao.TIPO_PREGAO_PRESENCIAL and pregao.status in (Pregao.STATUS_NAO_INICIADO, Pregao.STATUS_EM_ANDAMENTO):
+            itens_existentes = PregaoItem.objects.filter(pregao=pregao)
+            itens_abertos = itens_existentes.filter(
+                status__in=(PregaoItem.STATUS_PENDENTE, PregaoItem.STATUS_EM_DISPUTA),
+                menor_lance__isnull=True, fornecedor_vencedor__isnull=True,
+                encerrado_em__isnull=True, lances__isnull=True,
+                desistencias__isnull=True, resultado__isnull=True,
+                beneficios_me_epp__isnull=True,
+            ).values_list("item_id", flat=True)
+            itens_substituiveis = set(quantitativos_salvos).intersection(itens_abertos)
+            if pregao.status == Pregao.STATUS_NAO_INICIADO:
+                itens_substituiveis.update(set(quantitativos_salvos) - set(itens_existentes.values_list("item_id", flat=True)))
 
     if request.method == "POST":
         if not pregao:
@@ -553,6 +751,8 @@ def quantitativo_pregao(request):
                     "pregao": pregao,
                     "itens": itens,
                     "quantitativos_salvos": quantitativos_salvos,
+                    "somente_leitura": somente_leitura,
+                    "itens_substituiveis": itens_substituiveis,
                 },
             )
 
@@ -582,10 +782,13 @@ def quantitativo_pregao(request):
             "pregao": pregao,
             "itens": itens,
             "quantitativos_salvos": quantitativos_salvos,
+            "somente_leitura": somente_leitura,
+            "itens_substituiveis": itens_substituiveis,
         },
     )
 
 
+@transaction.atomic
 def quantitativo_escola(request):
     pregoes_lista = (
         Pregao.objects.filter(
@@ -608,7 +811,7 @@ def quantitativo_escola(request):
     resumo_itens = []
 
     if pregao_id:
-        pregao = get_object_or_404(Pregao, id=pregao_id)
+        pregao = get_object_or_404(Pregao.objects.select_for_update() if request.method == "POST" else Pregao, id=pregao_id)
 
         municipios_ids = pregao.municipios.values_list("id", flat=True)
 
@@ -1271,6 +1474,7 @@ def garantir_itens_pregao_para_propostas(pregao):
     return len(quantitativos_pregao)
 
 
+@transaction.atomic
 def media_precos(request):
     pregoes_lista = (
         Pregao.objects.filter(
@@ -1292,7 +1496,7 @@ def media_precos(request):
     itens_pregao = []
 
     if pregao_id:
-        pregao = get_object_or_404(Pregao, id=pregao_id)
+        pregao = get_object_or_404(Pregao.objects.select_for_update() if request.method == "POST" else Pregao, id=pregao_id)
 
         if not _certame_permite_alterar_media_precos(pregao):
             messages.error(
@@ -2625,6 +2829,7 @@ def invalidar_proposta_digital(request, proposta_id):
         )
     return redirect("pregoes:controle_propostas_digitais")
 
+@transaction.atomic
 def propostas_iniciais(request):
     pregoes_lista = (
         Pregao.objects.filter(
@@ -2664,7 +2869,7 @@ def propostas_iniciais(request):
 
     if pregao_id:
         pregao = get_object_or_404(
-            Pregao,
+            Pregao.objects.select_for_update() if request.method == "POST" else Pregao,
             id=pregao_id,
             tipo_certame=Pregao.TIPO_PREGAO_PRESENCIAL,
         )

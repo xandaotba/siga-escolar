@@ -87,10 +87,12 @@
 <div class="card">
     <h2>Itens do {{ pregao.get_tipo_certame_display }} {{ pregao.numero }}/{{ pregao.ano }}</h2>
 
-    <p>
-        Preencha apenas os itens que farão parte deste certame.
-        Os itens em branco não serão gravados.
-    </p>
+    {% if somente_leitura %}
+    <div class="alert alert-warning">Pregão em andamento: os quantitativos estão bloqueados para edição. Administradores podem corrigir um produto cadastrado incorretamente usando <strong>Substituir Item</strong>, desde que não haja histórico de disputa ou outros vínculos impeditivos.</div>
+    {% if not itens_substituiveis %}<p>Não há itens sem histórico de disputa disponíveis para substituição.</p>{% endif %}
+    {% else %}
+    <p>Preencha apenas os itens que farão parte deste certame. Os itens em branco não serão gravados.</p>
+    {% endif %}
 
     <form method="post">
         {% csrf_token %}
@@ -104,6 +106,7 @@
                         <th>Unidade</th>
                         <th>Descrição</th>
                         <th style="width: 180px;">Quantidade</th>
+                        {% if itens_substituiveis %}<th>Ações</th>{% endif %}
                     </tr>
                 </thead>
 
@@ -114,14 +117,21 @@
                         <td>{{ item.get_unidade_medida_display }}</td>
                         <td title="{{ item.descricao }}">{{ item.descricao|truncatechars:60 }}</td>
                         <td>
-                            <input type="text" name="quantidade_{{ item.id }}" placeholder="0"
-                                inputmode="numeric"
-                                value="{{ quantitativos_salvos|get_item:item.id|floatformat:"0"|unlocalize }}">
+                            {% if somente_leitura %}
+                                {{ quantitativos_salvos|get_item:item.id|quantidade_br }}
+                            {% else %}
+                                <input type="text" name="quantidade_{{ item.id }}" placeholder="0"
+                                    inputmode="numeric"
+                                    value="{{ quantitativos_salvos|get_item:item.id|floatformat:"0"|unlocalize }}">
+                            {% endif %}
                         </td>
+                        {% if itens_substituiveis %}
+                        <td>{% if item.id in itens_substituiveis %}<a class="btn btn-secondary" href="?pregao={{ pregao.id }}&amp;substituir={{ item.id }}" style="white-space:nowrap;">Substituir Item</a>{% endif %}</td>
+                        {% endif %}
                     </tr>
                     {% empty %}
                     <tr>
-                        <td colspan="4">Nenhum item ativo cadastrado.</td>
+                        <td colspan="{% if itens_substituiveis %}5{% else %}4{% endif %}">Nenhum item encontrado.</td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -130,9 +140,9 @@
 
         <br>
 
-        <button class="btn btn-success" type="submit">
-            Salvar Quantitativos
-        </button>
+        {% if not somente_leitura %}
+        <button class="btn btn-success" type="submit">Salvar Quantitativos</button>
+        {% endif %}
     </form>
 </div>
 {% endif %}
