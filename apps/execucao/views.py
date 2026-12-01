@@ -590,6 +590,7 @@ def tela_lances(request, pregao_id, item_id):
             "item_anterior": item_anterior,
             "item_proximo_navegacao": item_proximo_navegacao,
             "pode_editar_lances_execucao": pode_editar_lances_execucao,
+            "pode_reabrir_item": _pode_reabrir_item(pregao, item_atual),
             "exibir_acoes_lance": (
                 modo_conferencia_alteracao or pode_editar_lances_execucao
             ),
@@ -1515,47 +1516,59 @@ def conferencia_pregao(request, pregao_id):
     )
 
 
+def _pode_reabrir_item(pregao, item):
+    """Apenas itens concluídos de um pregão presencial em andamento."""
+    return (
+        pregao.tipo_certame == Pregao.TIPO_PREGAO_PRESENCIAL
+        and pregao.status == Pregao.STATUS_EM_ANDAMENTO
+        and item.status in (
+            PregaoItem.STATUS_ENCERRADO,
+            PregaoItem.STATUS_DESERTO,
+            PregaoItem.STATUS_FRACASSADO,
+        )
+    )
+
+
 @transaction.atomic
 def alterar_item_conferencia(request, pregao_id, item_id):
-    """
-    Reabre um item encerrado para conferência/correção de lances.
-    Os lances e propostas já registrados são mantidos para edição/continuidade.
-    O resultado anterior do item é removido, pois será recalculado ao finalizar novamente.
-    """
+    """Reabre somente o item escolhido, sem alterar os demais itens abertos."""
     pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
-    item = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
-
-    if pregao.status == Pregao.STATUS_FINALIZADO:
-        messages.error(request, "Este pregão já foi finalizado oficialmente e não pode ser alterado pela conferência.")
-        return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
+    item = get_object_or_404(
+        PregaoItem.objects.select_for_update(), id=item_id, pregao=pregao,
+    )
+    destino = {"pregao_id": pregao.id, "item_id": item.id}
 
     if request.method != "POST":
         return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
 
-    PregaoItem.objects.filter(
-        pregao=pregao,
-        status=PregaoItem.STATUS_EM_DISPUTA,
-    ).exclude(id=item.id).update(
-        status=PregaoItem.STATUS_ENCERRADO,
-        fornecedor_atual=None,
-    )
+    if not request.user.is_authenticated or not _pode_reabrir_item(pregao, item):
+        messages.error(
+            request,
+            "Só é possível reabrir itens encerrados, desertos ou fracassados "
+            "de um pregão presencial em andamento.",
+        )
+        return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
 
-    ResultadoItem.objects.filter(
-        pregao=pregao,
-        pregao_item=item,
-    ).delete()
-
-    BeneficioMEEPP.objects.filter(
-        pregao=pregao,
-        pregao_item=item,
-    ).delete()
+    # Não encerra nem reinicia outros itens que foram pulados durante a sessão.
+    # Remove apenas o resultado e a classificação ME/EPP do item escolhido,
+    # que serão recalculados na próxima finalização, como no fluxo anterior.
+    ResultadoItem.objects.filter(pregao=pregao, pregao_item=item).delete()
+    BeneficioMEEPP.objects.filter(pregao=pregao, pregao_item=item).delete()
 
     item.status = PregaoItem.STATUS_EM_DISPUTA
     item.encerrado_em = None
     item.iniciado_em = item.iniciado_em or timezone.now()
     item.fornecedor_atual = None
-    item.save(update_fields=["status", "encerrado_em", "iniciado_em", "fornecedor_atual"])
+    item.fornecedor_vencedor = None
+    item.menor_lance = Lance.objects.filter(
+        pregao=pregao, pregao_item=item,
+    ).aggregate(menor=Min("valor_lance"))["menor"]
+    item.save(update_fields=[
+        "status", "encerrado_em", "iniciado_em", "fornecedor_atual",
+        "fornecedor_vencedor", "menor_lance",
+    ])
 
+    # Preserva propostas, lances, rodada e desistências já registradas.
     definir_fornecedor_atual_se_necessario(pregao, item)
 
     request.session[f"conferencia_alteracao_item_{pregao.id}_{item.id}"] = True
@@ -1563,9 +1576,10 @@ def alterar_item_conferencia(request, pregao_id, item_id):
 
     messages.success(
         request,
-        "Item reaberto para conferência. Ajuste os lances/propostas e finalize o item novamente.",
+        "Item reaberto com sucesso. Ajuste os lances/propostas e finalize o item novamente. "
+        "Os demais itens do pregão foram preservados.",
     )
-    return redirect("execucao:tela_lances", pregao_id=pregao.id, item_id=item.id)
+    return redirect("execucao:tela_lances", **destino)
 
 
 def fim_pregao(request, pregao_id):

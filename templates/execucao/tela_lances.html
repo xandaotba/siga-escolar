@@ -964,7 +964,7 @@
             <p>{{ alerta_acima_media.alerta_percentual.mensagem }}
                 (Alerta percentual: {{ alerta_acima_media.alerta_percentual.percentual|percentual_br }}%).</p>
             {% endif %}
-         
+            <p>Para manter o valor apresentado e encerrar o item, clique em <strong>Confirmar e Finalizar Item</strong>. Se houver erro de digitação, use Corrigir Lance. Para registrar uma nova oferta negociada, retorne à disputa.</p>
         </div>
         <div class="alerta-media-lance-footer">
             <a class="btn btn-secondary" href="{% url 'execucao:tela_lances' pregao.id item_atual.id %}">Voltar à disputa</a>
@@ -1079,14 +1079,14 @@
     <p><strong>Este item já foi encerrado.</strong></p>
 
     <div class="acoes-item-encerrado">
-        {% if item_atual.status == "encerrado" %}
+        {% if pode_reabrir_item %}
         <form method="post"
               action="{% url 'execucao:alterar_item_conferencia' pregao.id item_atual.id %}"
               style="margin:0;">
             {% csrf_token %}
             <button class="btn btn-warning btn-telao"
                     type="submit"
-                    onclick="return confirm('Deseja reabrir este item? Os lances e as propostas já registrados serão mantidos, e o resultado atual será removido para ser recalculado quando o item for finalizado novamente.');">
+                    onclick="return confirm('Deseja reabrir este item? Os lances, propostas e desistências serão mantidos. O resultado atual e os registros de benefício ME/EPP deste item serão removidos para nova apuração. Os demais itens permanecerão inalterados.');">
                 Reabrir Item
             </button>
         </form>
