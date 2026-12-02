@@ -592,7 +592,9 @@ def tela_lances(request, pregao_id, item_id):
             "pode_editar_lances_execucao": pode_editar_lances_execucao,
             "pode_reabrir_item": _pode_reabrir_item(pregao, item_atual),
             "exibir_acoes_lance": (
-                modo_conferencia_alteracao or pode_editar_lances_execucao
+                request.user.is_authenticated
+                and pode_editar_lances_execucao
+                and (pregao.status == Pregao.STATUS_EM_ANDAMENTO or modo_conferencia_alteracao)
             ),
         },
     )
@@ -1182,6 +1184,10 @@ def usuario_pode_alterar_lances_conferencia(request, pregao, item):
     Permite corrigir lances durante a execução normal e também no fluxo
     de reabertura pela Conferência Final.
     """
+    if not request.user.is_authenticated:
+        messages.error(request, "Operação não autorizada.")
+        return False
+
     if pregao.status == Pregao.STATUS_FINALIZADO:
         messages.error(
             request,
@@ -1293,9 +1299,17 @@ def excluir_lance_conferencia(request, pregao_id, item_id, lance_id):
 
     ResultadoItem.objects.filter(pregao=pregao, pregao_item=item).delete()
 
+    # Atualiza também o menor lance persistido, usado no destaque do histórico.
+    # A tela já consulta os lances restantes e, sem lances, exibe a menor proposta.
+    item.menor_lance = Lance.objects.filter(
+        pregao=pregao, pregao_item=item,
+    ).aggregate(menor=Min("valor_lance"))["menor"]
+    item.fornecedor_vencedor = None
+    item.save(update_fields=["menor_lance", "fornecedor_vencedor"])
+
     messages.success(
         request,
-        f"Lance nº {ordem_excluida} excluído com sucesso. Finalize o item novamente para recalcular os vencedores.",
+        f"Lance nº {ordem_excluida} excluído com sucesso. O menor lance foi atualizado; a classificação será apurada ao finalizar o item.",
     )
     return redirect("execucao:tela_lances", pregao_id=pregao.id, item_id=item.id)
 
