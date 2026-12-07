@@ -15,6 +15,8 @@ from apps.pregoes.models import (
     PropostaInicialItem,
 )
 from .models import BeneficioMEEPP
+from apps.pregoes.itens import (itens_operacionais, itens_com_quantitativo,
+                                quantitativos_validos, residuos_com_historico, itens_residuais)
 
 from .services import (
     definir_fornecedor_atual_se_necessario,
@@ -255,43 +257,19 @@ def abrir_execucao(request, pregao_id):
         tipo_certame=Pregao.TIPO_PREGAO_PRESENCIAL,
     )
 
-    # Se o pregão continua "Em andamento", mas todos os itens já foram
-    # encerrados/desertos/fracassados, não existe item PENDENTE ou EM_DISPUTA
-    # para a rotina iniciar_ou_continuar_pregao() abrir.
-    #
-    # Nesse estágio o fluxo correto é a Conferência Final, onde o usuário
-    # poderá revisar os resultados e finalizar oficialmente o pregão.
-    if pregao.status == Pregao.STATUS_EM_ANDAMENTO:
-        possui_itens = PregaoItem.objects.filter(
-            pregao=pregao,
-        ).exists()
-
-        possui_itens_abertos = PregaoItem.objects.filter(
-            pregao=pregao,
-            status__in=[
-                PregaoItem.STATUS_PENDENTE,
-                PregaoItem.STATUS_EM_DISPUTA,
-            ],
-        ).exists()
-
-        if possui_itens and not possui_itens_abertos:
-            return redirect(
-                "execucao:conferencia_pregao",
-                pregao_id=pregao.id,
-            )
-
     try:
         with transaction.atomic():
-            # Antes de iniciar, sincroniza a ordem oficial mesmo quando os
-            # últimos quantitativos foram importados sem abrir Média de Preços.
-            # O bloqueio do certame mantém esta operação junto do início.
             pregao = Pregao.objects.select_for_update().get(pk=pregao.pk)
-            if pregao.status == Pregao.STATUS_NAO_INICIADO:
-                from apps.pregoes.views import garantir_itens_pregao_para_propostas
-
-                garantir_itens_pregao_para_propostas(pregao)
-
-            item_atual = iniciar_ou_continuar_pregao(pregao)
+            if pregao.status == Pregao.STATUS_FINALIZADO:
+                return redirect("execucao:pregao_finalizado", pregao_id=pregao.id)
+            from apps.pregoes.views import garantir_itens_pregao_para_propostas
+            garantir_itens_pregao_para_propostas(pregao)
+            itens = itens_com_quantitativo(pregao)
+            if pregao.status == Pregao.STATUS_EM_ANDAMENTO and itens.exists() and not itens.filter(
+                status__in=(PregaoItem.STATUS_PENDENTE, PregaoItem.STATUS_EM_DISPUTA),
+            ).exists():
+                return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
+            item_atual = iniciar_ou_continuar_pregao(pregao, sincronizar=False)
         return redirect(
             "execucao:tela_lances",
             pregao_id=pregao.id,
@@ -313,7 +291,14 @@ def abrir_execucao(request, pregao_id):
 @transaction.atomic
 def tela_lances(request, pregao_id, item_id):
     pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
-    item_atual = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
+    item_atual = itens_operacionais(pregao).filter(pk=item_id).first()
+    if item_atual is None:
+        messages.warning(request, "Este item não possui quantitativo válido no certame ou não existe mais.")
+        if pregao.status == Pregao.STATUS_EM_ANDAMENTO:
+            return redirect("execucao:abrir_execucao", pregao_id=pregao.id)
+        if pregao.status == Pregao.STATUS_FINALIZADO:
+            return redirect("execucao:pregao_finalizado", pregao_id=pregao.id)
+        return redirect("execucao:execucao_pregao")
 
     # Processa o cancelamento antes de qualquer alteração automática de status
     # ou de fornecedor atual ao abrir a tela de lances.
@@ -384,14 +369,13 @@ def tela_lances(request, pregao_id, item_id):
     # Navegação livre entre os itens do pregão.
     # Esta navegação é apenas visual: abrir um item pendente não altera seu status.
     itens_navegacao = list(
-        PregaoItem.objects.filter(pregao=pregao)
+        itens_operacionais(pregao)
         .select_related("item")
         .order_by("ordem", "item__nome_item")
     )
 
     item_anterior = (
-        PregaoItem.objects.filter(
-            pregao=pregao,
+        itens_operacionais(pregao).filter(
             ordem__lt=item_atual.ordem,
         )
         .select_related("item")
@@ -400,8 +384,7 @@ def tela_lances(request, pregao_id, item_id):
     )
 
     item_proximo_navegacao = (
-        PregaoItem.objects.filter(
-            pregao=pregao,
+        itens_operacionais(pregao).filter(
             ordem__gt=item_atual.ordem,
         )
         .select_related("item")
@@ -862,7 +845,7 @@ def cancelar_desistencia_fornecedor(request, pregao, item_atual):
     # Confere o estado persistido do certame e do item antes de modificar dados.
     pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao.id)
     item_atual = get_object_or_404(
-        PregaoItem.objects.select_for_update(), id=item_atual.id, pregao=pregao,
+        itens_operacionais(pregao).select_for_update(), id=item_atual.id,
     )
     if (
         pregao.tipo_certame != Pregao.TIPO_PREGAO_PRESENCIAL
@@ -1003,7 +986,7 @@ def finalizar_item(request, pregao, item_atual):
 @transaction.atomic
 def exercer_beneficio_me_epp(request, pregao_id, item_id, beneficio_id):
     pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
-    item_atual = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
+    item_atual = get_object_or_404(itens_operacionais(pregao), id=item_id)
     beneficio = get_object_or_404(
         BeneficioMEEPP.objects.select_related("fornecedor"),
         id=beneficio_id,
@@ -1089,7 +1072,7 @@ def exercer_beneficio_me_epp(request, pregao_id, item_id, beneficio_id):
 @transaction.atomic
 def recusar_beneficio_me_epp(request, pregao_id, item_id, beneficio_id):
     pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
-    item_atual = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
+    item_atual = get_object_or_404(itens_operacionais(pregao), id=item_id)
     beneficio = get_object_or_404(
         BeneficioMEEPP.objects.select_related("fornecedor"),
         id=beneficio_id,
@@ -1223,7 +1206,7 @@ def usuario_pode_alterar_lances_conferencia(request, pregao, item):
 @transaction.atomic
 def alterar_lance_conferencia(request, pregao_id, item_id, lance_id):
     pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
-    item = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
+    item = get_object_or_404(itens_operacionais(pregao), id=item_id)
     lance = get_object_or_404(Lance, id=lance_id, pregao=pregao, pregao_item=item)
 
     if request.method != "POST":
@@ -1274,7 +1257,7 @@ def alterar_lance_conferencia(request, pregao_id, item_id, lance_id):
 @transaction.atomic
 def excluir_lance_conferencia(request, pregao_id, item_id, lance_id):
     pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
-    item = get_object_or_404(PregaoItem, id=item_id, pregao=pregao)
+    item = get_object_or_404(itens_operacionais(pregao), id=item_id)
     lance = get_object_or_404(Lance, id=lance_id, pregao=pregao, pregao_item=item)
 
     if request.method != "POST":
@@ -1324,6 +1307,7 @@ def proximo_item(request, pregao_id):
         BeneficioMEEPP.objects.filter(
             pregao=pregao,
             status=BeneficioMEEPP.STATUS_PENDENTE,
+            pregao_item_id__in=itens_com_quantitativo(pregao).values_list("pk", flat=True),
         )
         .select_related("pregao_item")
         .order_by("pregao_item__ordem", "ordem_convocacao")
@@ -1346,8 +1330,7 @@ def proximo_item(request, pregao_id):
         PregaoItem.STATUS_PENDENTE,
         PregaoItem.STATUS_EM_DISPUTA,
     )
-    itens_abertos = PregaoItem.objects.filter(
-        pregao=pregao,
+    itens_abertos = itens_operacionais(pregao).filter(
         status__in=status_abertos,
     ).order_by("ordem", "id")
 
@@ -1361,17 +1344,15 @@ def proximo_item(request, pregao_id):
             messages.error(request, "Item de origem inválido.")
             return redirect("execucao:execucao_pregao")
 
-        item_origem = get_object_or_404(
-            PregaoItem, id=item_atual_id, pregao=pregao,
-        )
-        if item_origem.status in status_abertos:
+        item_origem = PregaoItem.objects.filter(id=item_atual_id, pregao=pregao).first()
+        if item_origem is not None and item_origem.status in status_abertos and itens_abertos.filter(pk=item_origem.pk).exists():
             return redirect(
                 "execucao:tela_lances", pregao_id=pregao.id,
                 item_id=item_origem.id,
             )
 
         # Prioriza o próximo item ainda não concluído na ordem do certame.
-        proximo = itens_abertos.filter(ordem__gt=item_origem.ordem).first()
+        proximo = itens_abertos.filter(ordem__gt=item_origem.ordem).first() if item_origem is not None else itens_abertos.first()
         if proximo is None:
             # Ao chegar ao final, retoma os itens anteriores ainda abertos.
             proximo = itens_abertos.first()
@@ -1398,7 +1379,7 @@ def montar_linhas_conferencia_pregao(pregao):
     Exibe item, marca, unidade, quantidade e os 3 primeiros vencedores.
     """
     itens = (
-        PregaoItem.objects.filter(pregao=pregao)
+        itens_operacionais(pregao)
         .select_related("item")
         .order_by("ordem", "item__nome_item")
     )
@@ -1497,9 +1478,8 @@ def montar_linhas_conferencia_pregao(pregao):
 def conferencia_pregao(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
-    total_itens = PregaoItem.objects.filter(pregao=pregao).count()
-    itens_encerrados = PregaoItem.objects.filter(
-        pregao=pregao,
+    total_itens = itens_operacionais(pregao).count()
+    itens_encerrados = itens_operacionais(pregao).filter(
         status__in=[
             PregaoItem.STATUS_ENCERRADO,
             PregaoItem.STATUS_DESERTO,
@@ -1507,8 +1487,7 @@ def conferencia_pregao(request, pregao_id):
         ],
     ).count()
 
-    itens_abertos = PregaoItem.objects.filter(
-        pregao=pregao,
+    itens_abertos = itens_operacionais(pregao).filter(
         status__in=[
             PregaoItem.STATUS_PENDENTE,
             PregaoItem.STATUS_EM_DISPUTA,
@@ -1526,6 +1505,8 @@ def conferencia_pregao(request, pregao_id):
             "itens_encerrados": itens_encerrados,
             "itens_abertos": itens_abertos,
             "linhas_conferencia": linhas_conferencia,
+            "residuos_ignorados": list(itens_residuais(pregao).select_related("item").order_by("ordem")) if pregao.status != Pregao.STATUS_FINALIZADO else [],
+            "residuos_bloqueantes": list(residuos_com_historico(pregao).select_related("item").order_by("ordem")) if pregao.status != Pregao.STATUS_FINALIZADO else [],
         },
     )
 
@@ -1548,7 +1529,7 @@ def alterar_item_conferencia(request, pregao_id, item_id):
     """Reabre somente o item escolhido, sem alterar os demais itens abertos."""
     pregao = get_object_or_404(Pregao.objects.select_for_update(), id=pregao_id)
     item = get_object_or_404(
-        PregaoItem.objects.select_for_update(), id=item_id, pregao=pregao,
+        itens_operacionais(pregao).select_for_update(), id=item_id,
     )
     destino = {"pregao_id": pregao.id, "item_id": item.id}
 
@@ -1599,9 +1580,8 @@ def alterar_item_conferencia(request, pregao_id, item_id):
 def fim_pregao(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
-    total_itens = PregaoItem.objects.filter(pregao=pregao).count()
-    itens_encerrados = PregaoItem.objects.filter(
-        pregao=pregao,
+    total_itens = itens_operacionais(pregao).count()
+    itens_encerrados = itens_operacionais(pregao).filter(
         status__in=[
             PregaoItem.STATUS_ENCERRADO,
             PregaoItem.STATUS_DESERTO,
@@ -1627,6 +1607,19 @@ def finalizar_pregao(request, pregao_id):
     if request.method != "POST":
         return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
 
+    if pregao.status != Pregao.STATUS_EM_ANDAMENTO:
+        messages.error(request, "Somente um pregão em andamento pode ser finalizado.")
+        return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
+
+    if residuos_com_historico(pregao).exists():
+        messages.error(request, "Existem itens sem quantitativo com histórico de disputa, resultado ou distribuição por escola. Regularize esses vínculos antes de finalizar; nenhum registro foi apagado.")
+        return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
+
+    validos = itens_com_quantitativo(pregao)
+    if not validos.exists() or validos.count() != quantitativos_validos(pregao).count():
+        messages.error(request, "A estrutura de itens válidos do certame está incompleta. Confira os quantitativos antes de finalizar.")
+        return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
+
     if BeneficioMEEPP.objects.filter(
         pregao=pregao,
         status=BeneficioMEEPP.STATUS_PENDENTE,
@@ -1637,8 +1630,7 @@ def finalizar_pregao(request, pregao_id):
         )
         return redirect("execucao:conferencia_pregao", pregao_id=pregao.id)
 
-    itens_abertos = PregaoItem.objects.filter(
-        pregao=pregao,
+    itens_abertos = itens_operacionais(pregao).filter(
         status__in=[
             PregaoItem.STATUS_PENDENTE,
             PregaoItem.STATUS_EM_DISPUTA,

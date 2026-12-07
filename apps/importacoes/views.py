@@ -27,6 +27,7 @@ from .backup_forms import ConfiguracaoBackupForm
 from .backup_service import BackupBancoErro, executar_backup_postgresql, status_integracao_backup
 from .models import ConfiguracaoBackup, HistoricoBackup
 from apps.pregoes.models import Pregao, PregaoItem, QuantitativoEscola, QuantitativoPregao
+from apps.pregoes.itens import itens_com_quantitativo
 
 
 logger = logging.getLogger(__name__)
@@ -2315,6 +2316,9 @@ def importar_quantitativo_pregao(request):
 
             try:
                 with transaction.atomic():
+                    pregao = Pregao.objects.select_for_update().get(pk=pregao.pk)
+                    if not _certame_permite_importar_quantitativos(pregao):
+                        raise ValidationError("O certame não permite mais alterações de quantitativos.")
                     for linha in linhas:
                         if linha.get("ignorar"):
                             ignorados += 1
@@ -2358,6 +2362,10 @@ def importar_quantitativo_pregao(request):
                             quantitativo.full_clean()
                             quantitativo.save()
                             criados += 1
+
+                    if pregao.tipo_certame == Pregao.TIPO_PREGAO_PRESENCIAL:
+                        from apps.pregoes.views import garantir_itens_pregao_para_propostas
+                        garantir_itens_pregao_para_propostas(pregao)
 
             except Exception as erro:
                 logger.exception(
@@ -3977,59 +3985,9 @@ def validar_cabecalho_planilha_media_precos(linha):
 
 
 def garantir_itens_pregao_para_importacao_media(pregao):
-    """
-    Sincroniza PregaoItem com o QuantitativoPregao atual para permitir
-    cadastro/importação de médias.
-
-    Não depende de QuantitativoEscola. Isso é necessário especialmente na
-    Chamada Pública, onde adjudicação e distribuição por escola são etapas
-    independentes.
-    """
-    quantitativos = list(
-        QuantitativoPregao.objects.filter(pregao=pregao)
-        .select_related("item")
-        .order_by("item__nome_item", "item_id")
-    )
-
-    if not quantitativos:
-        return False
-
-    with transaction.atomic():
-        existentes = list(
-            PregaoItem.objects.select_for_update()
-            .filter(pregao=pregao)
-            .order_by("ordem", "id")
-        )
-
-        por_item = {
-            registro.item_id: registro
-            for registro in existentes
-        }
-
-        ultima_ordem = max(
-            (registro.ordem for registro in existentes),
-            default=0,
-        )
-
-        for quantitativo in quantitativos:
-            registro = por_item.get(quantitativo.item_id)
-
-            if registro:
-                if registro.quantidade_total != quantitativo.quantidade:
-                    registro.quantidade_total = quantitativo.quantidade
-                    registro.save(update_fields=["quantidade_total"])
-                continue
-
-            ultima_ordem += 1
-            registro = PregaoItem.objects.create(
-                pregao=pregao,
-                item=quantitativo.item,
-                ordem=ultima_ordem,
-                quantidade_total=quantitativo.quantidade,
-            )
-            por_item[quantitativo.item_id] = registro
-
-    return True
+    """Usa a sincronização única; não inclui produtos sem quantitativo positivo."""
+    from apps.pregoes.views import garantir_itens_pregao_para_propostas
+    return bool(garantir_itens_pregao_para_propostas(pregao))
 
 
 def opcoes_item_certame_para_correcao(texto_item, pregao):
@@ -4037,15 +3995,8 @@ def opcoes_item_certame_para_correcao(texto_item, pregao):
     Retorna somente itens que pertencem ao certame selecionado.
     Mantém os itens mais parecidos com o texto informado no topo da lista.
     """
-    itens_com_quantitativo = QuantitativoPregao.objects.filter(
-        pregao=pregao,
-    ).values_list("item_id", flat=True)
-
     itens_pregao = (
-        PregaoItem.objects.filter(
-            pregao=pregao,
-            item_id__in=itens_com_quantitativo,
-        )
+        itens_com_quantitativo(pregao)
         .select_related("item")
         .order_by("ordem", "item__nome_item")
     )
@@ -4116,8 +4067,7 @@ def montar_linha_media_precos(numero_linha, valores, pregao):
                 "Item não encontrado no sistema. Selecione o item correto na coluna Correção."
             )
         else:
-            item_pregao = PregaoItem.objects.filter(
-                pregao=pregao,
+            item_pregao = itens_com_quantitativo(pregao).filter(
                 item=item,
             ).first()
 
@@ -4211,7 +4161,7 @@ def criar_modelo_media_precos_workbook(pregao=None):
         garantir_itens_pregao_para_importacao_media(pregao)
 
         itens_pregao = (
-            PregaoItem.objects.filter(pregao=pregao)
+            itens_com_quantitativo(pregao)
             .select_related("item")
             .order_by("ordem", "item__nome_item")
         )
@@ -4303,6 +4253,7 @@ def baixar_modelo_media_precos(request):
 
 @login_required
 @user_passes_test(usuario_pode_importar, login_url="dashboard")
+@transaction.atomic
 def importar_media_precos(request):
     linhas = []
     resumo = None
@@ -4326,7 +4277,8 @@ def importar_media_precos(request):
     pregao_id = request.POST.get("pregao") or request.GET.get("pregao")
 
     if pregao_id:
-        pregao = Pregao.objects.filter(id=pregao_id).first()
+        consulta = Pregao.objects.select_for_update() if request.method == "POST" else Pregao.objects.all()
+        pregao = consulta.filter(id=pregao_id).first()
 
     if request.method == "POST":
         acao = request.POST.get("acao")
@@ -4480,8 +4432,7 @@ def importar_media_precos(request):
                     dados["item_corrigido_id"] = ""
                     dados["item_corrigido_nome"] = ""
                 else:
-                    item_pregao = PregaoItem.objects.filter(
-                        pregao=pregao,
+                    item_pregao = itens_com_quantitativo(pregao).filter(
                         item=item,
                     ).first()
 
@@ -4599,12 +4550,12 @@ def importar_media_precos(request):
 
                 dados = linha["dados"]
 
-                item_pregao = PregaoItem.objects.filter(
+                item_pregao = itens_com_quantitativo(pregao).filter(
                     id=dados["item_pregao_id"],
-                    pregao=pregao,
                 ).first()
 
                 if not item_pregao:
+                    ignorados += 1
                     continue
 
                 item_pregao.media_preco = Decimal(

@@ -26,6 +26,8 @@ from django.views.decorators.http import require_GET, require_POST
 from django.http import HttpResponse, JsonResponse
 from apps.cadastros.models import Escola, Item, validar_cnpj
 from .forms import OrdenadorDespesasForm, PregaoForm
+from .itens import (itens_com_quantitativo, itens_operacionais, quantitativos_validos,
+                    remover_residuos_sem_vinculos)
 
 from io import BytesIO
 from copy import deepcopy
@@ -766,6 +768,9 @@ def quantitativo_pregao(request):
                     quantidade=quantidade,
                 )
 
+        if pregao.tipo_certame == Pregao.TIPO_PREGAO_PRESENCIAL:
+            garantir_itens_pregao_para_propostas(pregao)
+
         total_salvos = len(quantidades_digitadas)
 
         messages.success(
@@ -1325,7 +1330,7 @@ def itens_por_pregao(request, pregao_id):
         garantir_itens_pregao_para_propostas(pregao)
 
     itens = (
-        PregaoItem.objects.filter(pregao=pregao)
+        itens_operacionais(pregao)
         .select_related("item")
         .order_by("ordem", "item__nome_item")
     )
@@ -1351,8 +1356,8 @@ def garantir_itens_pregao_para_propostas(pregao):
     - itens com quantitativo atual recebem ordem 1..N em ordem alfabética;
     - itens novos são criados automaticamente;
     - quantidade_total dos itens existentes é atualizada;
-    - PregaoItem antigos que perderam o quantitativo são preservados para não
-      apagar vínculos/histórico, mas ficam depois dos itens ativos.
+    - resíduos sem vínculo ou histórico podem ser removidos; os demais são
+      preservados internamente, fora das consultas operacionais.
 
     Depois que o pregão inicia, a ordem deixa de ser reorganizada.
     """
@@ -1361,7 +1366,7 @@ def garantir_itens_pregao_para_propostas(pregao):
         # o status atualizado, sem confiar em uma instância anterior.
         pregao = Pregao.objects.select_for_update().get(pk=pregao.pk)
         quantitativos_pregao = list(
-            QuantitativoPregao.objects.filter(pregao=pregao)
+            quantitativos_validos(pregao)
             .select_related("item")
             .order_by("item__nome_item", "item_id")
         )
@@ -1372,6 +1377,12 @@ def garantir_itens_pregao_para_propostas(pregao):
             .select_related("item")
             .order_by("ordem", "id")
         )
+
+        if pregao.status == Pregao.STATUS_FINALIZADO:
+            return len(quantitativos_pregao)
+
+        removidos = remover_residuos_sem_vinculos(pregao, itens_existentes)
+        itens_existentes = [registro for registro in itens_existentes if registro.pk not in removidos and registro.pk is not None]
 
         existentes_por_item = {
             item_pregao.item_id: item_pregao
@@ -1511,15 +1522,8 @@ def media_precos(request):
         # atual do certame. PregaoItem antigos podem ser preservados internamente
         # por segurança/histórico, mas não devem aparecer se o item deixou de
         # possuir QuantitativoPregao.
-        itens_com_quantitativo = QuantitativoPregao.objects.filter(
-            pregao=pregao,
-        ).values_list("item_id", flat=True)
-
         itens_pregao = (
-            PregaoItem.objects.filter(
-                pregao=pregao,
-                item_id__in=itens_com_quantitativo,
-            )
+            itens_com_quantitativo(pregao)
             .select_related("item")
             # Ordenação da tela independente da numeração histórica do item.
             # Também contempla Chamada Pública e itens incluídos posteriormente.
@@ -1725,7 +1729,7 @@ def _hash_estrutura_itens_proposta_digital(pregao):
 
     partes = []
     for item in (
-        PregaoItem.objects.filter(pregao=pregao)
+        itens_com_quantitativo(pregao)
         .values_list("id", "item_id", "ordem", "quantidade_total")
         .order_by("ordem", "id")
     ):
@@ -1737,10 +1741,9 @@ def _hash_estrutura_itens_proposta_digital(pregao):
 def _estrutura_atual_para_importacao_digital(pregao):
     """Estrutura vigente, distinta da estrutura histórica da proposta."""
     estrutura = _hash_estrutura_itens_proposta_digital(pregao)
-    ids_ativos = set(QuantitativoPregao.objects.filter(pregao=pregao).values_list("item_id", flat=True))
     itens = [
-        {"pregao_item_id": pk, "item_id": item_id, "ativo": item_id in ids_ativos}
-        for pk, item_id in PregaoItem.objects.filter(pregao=pregao)
+        {"pregao_item_id": pk, "item_id": item_id, "ativo": True}
+        for pk, item_id in itens_com_quantitativo(pregao)
         .order_by("id").values_list("id", "item_id")
     ]
     # Inclui a presença do quantitativo: a sincronização preserva registros antigos.
@@ -1791,7 +1794,7 @@ def gerar_link_proposta_digital(request):
 
     # O link pode ser criado antes do cadastro dos quantitativos.
     garantir_itens_pregao_para_propostas(pregao)
-    quantidade_itens = PregaoItem.objects.filter(pregao=pregao).count()
+    quantidade_itens = itens_com_quantitativo(pregao).count()
 
     link, criado = PropostaDigitalLink.objects.get_or_create(
         pregao=pregao,
@@ -1829,20 +1832,22 @@ def gerar_link_proposta_digital(request):
 
 
 @never_cache
+@transaction.atomic
 def proposta_digital_publica(request, token):
     link = get_object_or_404(
         PropostaDigitalLink.objects.select_related("pregao"),
         token=token,
         ativo=True,
     )
-    pregao = link.pregao
+    pregao = Pregao.objects.select_for_update().get(pk=link.pregao_id)
+    link.pregao = pregao
     link_aberto = _link_proposta_digital_aberto(link)
 
     itens_pregao = []
     if link_aberto:
         garantir_itens_pregao_para_propostas(pregao)
         itens_pregao = list(
-            PregaoItem.objects.filter(pregao=pregao)
+            itens_com_quantitativo(pregao)
             .select_related("item")
             .order_by("ordem", "item__nome_item")
         )
@@ -2148,13 +2153,15 @@ def consultar_cnpj_proposta_digital(request, token):
 
 @never_cache
 @require_POST
+@transaction.atomic
 def finalizar_proposta_digital(request, token):
     link = get_object_or_404(
         PropostaDigitalLink.objects.select_related("pregao"),
         token=token,
         ativo=True,
     )
-    pregao = link.pregao
+    pregao = Pregao.objects.select_for_update().get(pk=link.pregao_id)
+    link.pregao = pregao
 
     if not _link_proposta_digital_aberto(link):
         return _json_no_store(
@@ -2275,26 +2282,7 @@ def finalizar_proposta_digital(request, token):
     except (TypeError, ValueError):
         quantidade_itens = -1
 
-    quantidade_esperada = PregaoItem.objects.filter(pregao=pregao).count()
     estrutura_hash = str(dados.get("estrutura_hash") or "").lower()
-    estrutura_atual = _hash_estrutura_itens_proposta_digital(pregao)
-    if (
-        quantidade_itens != quantidade_esperada
-        or quantidade_esperada <= 0
-        or not padrao_hash.fullmatch(estrutura_hash)
-        or not hmac.compare_digest(estrutura_hash, estrutura_atual)
-    ):
-        return _json_no_store(
-            {
-                "ok": False,
-                "mensagem": (
-                    "A relação de itens do pregão foi alterada. Atualize a página "
-                    "e confira a proposta antes de finalizar."
-                ),
-            },
-            status=409,
-        )
-
     # Finalização idempotente:
     # se o navegador não recebeu a resposta anterior (queda de conexão,
     # proxy retornando HTML, etc.), ele pode reenviar exatamente a mesma
@@ -2311,6 +2299,9 @@ def finalizar_proposta_digital(request, token):
                 proposta_mesmo_codigo.cnpj_hash,
                 cnpj_hash,
             )
+            and hmac.compare_digest(proposta_mesmo_codigo.conteudo_hash, conteudo_hash)
+            and hmac.compare_digest(proposta_mesmo_codigo.estrutura_hash, estrutura_hash)
+            and proposta_mesmo_codigo.quantidade_itens == quantidade_itens
         ):
             return _json_no_store(
                 {
@@ -2326,6 +2317,25 @@ def finalizar_proposta_digital(request, token):
             {
                 "ok": False,
                 "mensagem": "O código de abertura informado não pode ser utilizado.",
+            },
+            status=409,
+        )
+
+    estrutura_atual = _hash_estrutura_itens_proposta_digital(pregao)
+    quantidade_esperada = itens_com_quantitativo(pregao).count()
+    if (
+        quantidade_itens != quantidade_esperada
+        or quantidade_esperada <= 0
+        or not padrao_hash.fullmatch(estrutura_hash)
+        or not hmac.compare_digest(estrutura_hash, estrutura_atual)
+    ):
+        return _json_no_store(
+            {
+                "ok": False,
+                "mensagem": (
+                    "A relação de itens do pregão foi alterada. Atualize a página "
+                    "e confira a proposta antes de finalizar."
+                ),
             },
             status=409,
         )
@@ -2352,18 +2362,19 @@ def finalizar_proposta_digital(request, token):
         )
 
     try:
-        proposta = PropostaDigital.objects.create(
-            pregao=pregao,
-            link=link,
-            codigo_hash=codigo_hash,
-            cnpj_hash=cnpj_hash,
-            pacote_criptografado=pacote_b64,
-            iv_b64=iv_b64,
-            salt_b64=salt_b64,
-            conteudo_hash=conteudo_hash,
-            estrutura_hash=estrutura_hash,
-            quantidade_itens=quantidade_itens,
-        )
+        with transaction.atomic():
+            proposta = PropostaDigital.objects.create(
+                pregao=pregao,
+                link=link,
+                codigo_hash=codigo_hash,
+                cnpj_hash=cnpj_hash,
+                pacote_criptografado=pacote_b64,
+                iv_b64=iv_b64,
+                salt_b64=salt_b64,
+                conteudo_hash=conteudo_hash,
+                estrutura_hash=estrutura_hash,
+                quantidade_itens=quantidade_itens,
+            )
     except IntegrityError:
         # Proteção contra concorrência: outra requisição pode ter concluído
         # entre as verificações acima e o INSERT.
@@ -2374,10 +2385,10 @@ def finalizar_proposta_digital(request, token):
         if (
             proposta_mesmo_codigo
             and proposta_mesmo_codigo.pregao_id == pregao.id
-            and hmac.compare_digest(
-                proposta_mesmo_codigo.cnpj_hash,
-                cnpj_hash,
-            )
+            and hmac.compare_digest(proposta_mesmo_codigo.cnpj_hash, cnpj_hash)
+            and hmac.compare_digest(proposta_mesmo_codigo.conteudo_hash, conteudo_hash)
+            and hmac.compare_digest(proposta_mesmo_codigo.estrutura_hash, estrutura_hash)
+            and proposta_mesmo_codigo.quantidade_itens == quantidade_itens
         ):
             return _json_no_store(
                 {
@@ -2422,6 +2433,7 @@ def finalizar_proposta_digital(request, token):
 
 @login_required
 @require_POST
+@transaction.atomic
 def localizar_proposta_digital(request):
     """
     Localiza uma Proposta Digital pelo código entregue pelo fornecedor.
@@ -2467,7 +2479,7 @@ def localizar_proposta_digital(request):
         )
 
     pregao = get_object_or_404(
-        Pregao,
+        Pregao.objects.select_for_update(),
         id=pregao_id,
         tipo_certame=Pregao.TIPO_PREGAO_PRESENCIAL,
     )
@@ -2881,7 +2893,7 @@ def propostas_iniciais(request):
             garantir_itens_pregao_para_propostas(pregao)
 
         itens_pregao = list(
-            PregaoItem.objects.filter(pregao=pregao)
+            itens_operacionais(pregao)
             .select_related("item")
             .order_by("ordem", "item__nome_item")
         )
@@ -2902,11 +2914,10 @@ def propostas_iniciais(request):
     # MODO 1: CADASTRO POR ITEM
     # ============================================================
     if modo == "item" and pregao and item_id:
-        item_pregao = get_object_or_404(
-            PregaoItem.objects.select_related("item"),
-            id=item_id,
-            pregao=pregao,
-        )
+        item_pregao = itens_operacionais(pregao).select_related("item").filter(id=item_id).first()
+        if item_pregao is None:
+            messages.warning(request, "Este item não pertence mais à lista de produtos válidos do certame.")
+            return redirect(f"{request.path}?modo=item&pregao={pregao.id}")
 
         propostas_salvas = {
             proposta.fornecedor_id: proposta
@@ -3020,8 +3031,7 @@ def propostas_iniciais(request):
 
                 if request.POST.get("acao") == "salvar_avancar":
                     proximo_item = (
-                        PregaoItem.objects.filter(
-                            pregao=pregao,
+                        itens_operacionais(pregao).filter(
                             ordem__gt=item_pregao.ordem,
                         )
                         .select_related("item")
@@ -3057,6 +3067,7 @@ def propostas_iniciais(request):
                         pregao=pregao,
                         fornecedor=fornecedor_selecionado,
                         participa=True,
+                        pregao_item_id__in=itens_operacionais(pregao).values_list("pk", flat=True),
                     ).select_related("pregao_item", "pregao_item__item")
                 )
 
@@ -3238,8 +3249,7 @@ def propostas_iniciais(request):
 
             if acao == "salvar_avancar":
                 proximo_item = (
-                    PregaoItem.objects.filter(
-                        pregao=pregao,
+                    itens_operacionais(pregao).filter(
                         ordem__gt=item_pregao.ordem,
                     )
                     .select_related("item")
@@ -3530,8 +3540,8 @@ def propostas_iniciais(request):
 
                     if proposta_digital_bloqueada:
                         ids_validados = {dados["pregao_item"].pk for dados in dados_validados}
-                        ids_atuais = set(PregaoItem.objects.filter(pregao=pregao).values_list("pk", flat=True))
-                        if ids_validados != ids_atuais:
+                        ids_atuais = set(itens_operacionais(pregao).values_list("pk", flat=True))
+                        if not ids_atuais or ids_validados != ids_atuais:
                             raise ValidationError("A lista de itens mudou. Atualize a página e abra novamente a proposta.")
 
                     for dados in dados_validados:

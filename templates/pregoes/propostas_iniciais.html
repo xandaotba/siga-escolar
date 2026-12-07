@@ -1160,6 +1160,14 @@ document.addEventListener("DOMContentLoaded", function () {
     const statusImportacao = document.getElementById("status-importacao-digital");
     const tokenImportacao = document.getElementById("proposta_digital_import_token");
     const formFornecedor = document.getElementById("form-propostas-fornecedor");
+    let produtosIgnoradosImportacao = [];
+    formFornecedor?.addEventListener("submit", function(event) {
+        if (tokenImportacao?.value && produtosIgnoradosImportacao.length &&
+            !window.confirm("A proposta contém " + produtosIgnoradosImportacao.length +
+                " produto(s) ausente(s) do quantitativo atual. Confirma a conferência e o salvamento somente dos itens válidos?")) {
+            event.preventDefault();
+        }
+    });
 
     const botaoLerQr = document.getElementById("btn-ler-qr-proposta-digital");
     const modalQr = document.getElementById("modal-leitor-qr");
@@ -1609,21 +1617,24 @@ document.addEventListener("DOMContentLoaded", function () {
 
         const recebidos = new Map();
         const idsOriginais = new Set();
+        const produtosOriginais = new Set();
+        const ignorados = [];
         let reidentificados = 0;
         for (const item of payload.itens) {
             const idOriginal = Number(item.pregao_item_id);
             const produto = Number(item.item_id);
-            if (!idValido(idOriginal) || !idValido(produto) || idsOriginais.has(idOriginal) || recebidos.has(produto) || typeof item.participa !== "boolean") {
+            if (!idValido(idOriginal) || !idValido(produto) || idsOriginais.has(idOriginal) || produtosOriginais.has(produto) || typeof item.participa !== "boolean") {
                 throw new Error("A proposta contém identificadores inválidos ou duplicados.");
             }
             idsOriginais.add(idOriginal);
-            const porId = atuaisPorId.get(idOriginal);
-            if (porId && Number(porId.item_id) !== produto) {
-                throw new Error("Há uma divergência na identificação do produto. Confira a proposta antes de importar.");
-            }
+            produtosOriginais.add(produto);
             const atual = atuaisPorProduto.get(produto);
+            // A identidade do produto é a chave estável; um ID de PregaoItem
+            // pode ter sido recriado ou reutilizado numa substituição administrativa.
+            // Nunca transfere cotação de um produto ausente a outro produto.
             if (!atual || !atual.ativo) {
-                throw new Error(`O produto ${String(item.nome || produto)} não possui correspondência ativa no certame. Confira a proposta.`);
+                ignorados.push({nome: String(item.nome || produto), participa: item.participa});
+                continue;
             }
             if (Number(atual.pregao_item_id) !== idOriginal) reidentificados++;
             const marca = String(item.marca || "").trim();
@@ -1634,6 +1645,9 @@ document.addEventListener("DOMContentLoaded", function () {
             recebidos.set(produto, {participa: item.participa, marca, preco});
         }
 
+        if (recebidos.size === 0) {
+            throw new Error("Proposta aberta, mas nenhum produto original possui correspondência válida no certame. Nenhum dado foi alterado. Produtos ausentes: " + ignorados.map(i => i.nome).join("; "));
+        }
         // Prepara todas as linhas antes de alterar o formulário, inclusive as novas.
         let participantes = 0;
         let novos = 0;
@@ -1657,7 +1671,7 @@ document.addEventListener("DOMContentLoaded", function () {
         }
         tokenImportacao.value = data.token_importacao;
         return {participantes, naoParticipantes: checkboxes.length - participantes,
-            novos, reidentificados, razaoSocial: String(payload.razao_social || "").trim()};
+            novos, reidentificados, ignorados, razaoSocial: String(payload.razao_social || "").trim()};
     }
 
     botaoLerQr?.addEventListener("click", abrirModalQr);
@@ -1756,6 +1770,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 data
             );
 
+            produtosIgnoradosImportacao = resumo.ignorados;
             campoCodigo.value = formatarCodigoDigitado(codigo);
             campoCodigo.readOnly = true;
             botaoImportar.disabled = true;
@@ -1770,7 +1785,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 mensagem += ` Razão Social da proposta: ${resumo.razaoSocial}.`;
             }
 
-            if (data.estrutura_alterada || resumo.reidentificados || resumo.novos) {
+            if (data.estrutura_alterada || resumo.reidentificados || resumo.novos || resumo.ignorados.length) {
                 mensagem += " ATENÇÃO: a estrutura do certame mudou desde o envio. " +
                     "Os preços unitários e marcas foram associados pelo identificador do produto, não pela ordem. " +
                     "Confira os quantitativos atuais e a validade da cotação antes de salvar.";
@@ -1778,9 +1793,14 @@ document.addEventListener("DOMContentLoaded", function () {
             if (resumo.novos) {
                 mensagem += ` ${resumo.novos} produto(s) novo(s) sem cotação original ficaram desmarcados, sem marca e sem preço.`;
             }
+            if (resumo.ignorados.length) {
+                mensagem += ` ${resumo.ignorados.length} produto(s) ausente(s) no quantitativo atual foram ignorados, sem impedir o carregamento dos demais: ` +
+                    resumo.ignorados.map(i => i.nome + (i.participa ? " (cotado)" : " (não cotado)")).join("; ") + ".";
+                mensagem += " Confira as exclusões com o edital e a proposta original antes de salvar.";
+            }
             mensagem += " Confira os itens abaixo e clique em Salvar Propostas do Fornecedor.";
 
-            mostrarStatus(data.estrutura_alterada || resumo.reidentificados || resumo.novos ? "aviso" : "sucesso", mensagem);
+            mostrarStatus(data.estrutura_alterada || resumo.reidentificados || resumo.novos || resumo.ignorados.length ? "aviso" : "sucesso", mensagem);
         } catch (erro) {
             tokenImportacao.value = "";
             mostrarStatus(

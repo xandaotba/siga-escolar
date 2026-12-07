@@ -1,6 +1,7 @@
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
+from apps.pregoes.itens import itens_com_quantitativo, quantitativos_validos
 
 from apps.pregoes.models import (
     DesistenciaItem,
@@ -222,15 +223,16 @@ def obter_proximo_fornecedor_visual(pregao, item_atual):
 
 
 @transaction.atomic
-def iniciar_ou_continuar_pregao(pregao):
+def iniciar_ou_continuar_pregao(pregao, *, sincronizar=True):
     """
     Inicia um pregão ainda não iniciado ou continua um pregão em andamento.
     """
 
+    pregao = Pregao.objects.select_for_update().get(pk=pregao.pk)
     if pregao.status == Pregao.STATUS_FINALIZADO:
         raise ValidationError("Este pregão já foi finalizado.")
 
-    quantitativos = QuantitativoPregao.objects.filter(pregao=pregao).select_related("item")
+    quantitativos = quantitativos_validos(pregao).select_related("item")
 
     if not quantitativos.exists():
         raise ValidationError("Este pregão não possui quantitativos cadastrados.")
@@ -238,31 +240,21 @@ def iniciar_ou_continuar_pregao(pregao):
     if not pregao.fornecedores.exists():
         raise ValidationError("Este pregão não possui fornecedores vinculados.")
 
-    if not PregaoItem.objects.filter(pregao=pregao).exists():
-        ordem = 1
-
-        for q in quantitativos.order_by("item__nome_item"):
-            PregaoItem.objects.create(
-                pregao=pregao,
-                item=q.item,
-                ordem=ordem,
-                status=PregaoItem.STATUS_PENDENTE,
-                quantidade_total=q.quantidade,
-            )
-            ordem += 1
+    # Também funciona quando o banco contém apenas registros residuais.
+    if sincronizar:
+        from apps.pregoes.views import garantir_itens_pregao_para_propostas
+        garantir_itens_pregao_para_propostas(pregao)
 
     if pregao.status == Pregao.STATUS_NAO_INICIADO:
         pregao.status = Pregao.STATUS_EM_ANDAMENTO
         pregao.save(update_fields=["status", "atualizado_em"])
 
-    item_atual = PregaoItem.objects.filter(
-        pregao=pregao,
+    item_atual = itens_com_quantitativo(pregao).filter(
         status=PregaoItem.STATUS_EM_DISPUTA,
     ).order_by("ordem").first()
 
     if not item_atual:
-        item_atual = PregaoItem.objects.filter(
-            pregao=pregao,
+        item_atual = itens_com_quantitativo(pregao).filter(
             status=PregaoItem.STATUS_PENDENTE,
         ).order_by("ordem").first()
 

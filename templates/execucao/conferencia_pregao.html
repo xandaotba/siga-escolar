@@ -133,6 +133,19 @@
     </div>
 </div>
 
+{% if residuos_ignorados %}
+<div class="alerta-conferencia">
+    {{ residuos_ignorados|length }} registro(s) antigo(s) sem quantitativo positivo foram retirados da lista operacional:
+    {% for registro in residuos_ignorados %}{{ registro.item.nome_item }}{% if not forloop.last %}; {% endif %}{% endfor %}.
+    Os registros históricos foram preservados.
+</div>
+{% endif %}
+{% if residuos_bloqueantes %}
+<div class="alert alert-error">
+    Atenção: estes produtos sem quantitativo possuem histórico de disputa, resultado ou distribuição por escola e precisam de conferência administrativa antes da finalização:
+    {% for registro in residuos_bloqueantes %}{{ registro.item.nome_item }}{% if not forloop.last %}; {% endif %}{% endfor %}.
+</div>
+{% endif %}
 {% if itens_abertos %}
 <div class="alerta-conferencia">
     Ainda existem itens pendentes ou em disputa. Finalize todos os itens antes de finalizar oficialmente o pregão.
@@ -252,7 +265,7 @@
             Voltar
         </a>
 
-        {% if not itens_abertos and pregao.status != "finalizado" %}
+        {% if not itens_abertos and not residuos_bloqueantes and total_itens and pregao.status != "finalizado" %}
         <form method="post" action="{% url 'execucao:finalizar_pregao' pregao.id %}" style="margin:0;">
             {% csrf_token %}
             <button class="btn btn-success" type="submit"
