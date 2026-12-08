@@ -243,6 +243,31 @@ def _filtro_tipo_certame(request):
     return "todos"
 
 
+def _status_atual_certame(pregao):
+    """Usa a mesma regra do Resultado da Chamada Pública, sem gravar status."""
+    if pregao.tipo_certame != Pregao.TIPO_CHAMADA_PUBLICA:
+        return pregao.status
+    # Importação local evita dependência circular no carregamento dos apps.
+    from apps.documentos.views import calcular_status_chamada_publica
+
+    return calcular_status_chamada_publica(pregao)
+
+
+def _certame_para_exibicao(pregao):
+    """Cópia para o template: nunca modifica a instância usada para salvar."""
+    if pregao is None or pregao.tipo_certame != Pregao.TIPO_CHAMADA_PUBLICA:
+        return pregao
+    from copy import copy
+
+    exibicao = copy(pregao)
+    exibicao.status = _status_atual_certame(pregao)
+    return exibicao
+
+
+def _certames_para_exibicao(certames):
+    return [_certame_para_exibicao(certame) for certame in certames]
+
+
 def _pagina_certames_cadastrados(request, tipo):
     queryset = Pregao.objects.all()
     if tipo != "todos":
@@ -250,7 +275,11 @@ def _pagina_certames_cadastrados(request, tipo):
     queryset = queryset.prefetch_related("municipios", "fornecedores").order_by(
         "-ano", "-numero", "-pk"
     )
-    return paginar_queryset(request, queryset)
+    pagina = paginar_queryset(request, queryset)
+    # Calcula apenas os registros da página exibida, preservando a paginação
+    # e o filtro dinâmico por tipo do cadastro.
+    pagina.object_list = _certames_para_exibicao(pagina.object_list)
+    return pagina
 
 
 def pregoes(request):
@@ -287,7 +316,10 @@ def editar_pregao(request, pregao_id):
     url_lista = f"{reverse('pregoes:pregoes')}?tipo_certame={filtro_tipo_certame}"
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
-    if pregao.status != Pregao.STATUS_NAO_INICIADO:
+    if (
+        pregao.status != Pregao.STATUS_NAO_INICIADO
+        or _status_atual_certame(pregao) != Pregao.STATUS_NAO_INICIADO
+    ):
         messages.error(
             request,
             "Este certame não pode ser editado porque já está em andamento ou finalizado.",
@@ -355,7 +387,7 @@ def editar_ordenador_despesas(request, pregao_id):
         "pregoes/ordenador_despesas.html",
         {
             "form": form,
-            "pregao": pregao,
+            "pregao": _certame_para_exibicao(pregao),
         },
     )
 
@@ -749,8 +781,8 @@ def quantitativo_pregao(request):
                 request,
                 "pregoes/quantitativo_pregao.html",
                 {
-                    "pregoes": pregoes_lista,
-                    "pregao": pregao,
+                    "pregoes": _certames_para_exibicao(pregoes_lista),
+                    "pregao": _certame_para_exibicao(pregao),
                     "itens": itens,
                     "quantitativos_salvos": quantitativos_salvos,
                     "somente_leitura": somente_leitura,
@@ -783,8 +815,8 @@ def quantitativo_pregao(request):
         request,
         "pregoes/quantitativo_pregao.html",
         {
-            "pregoes": pregoes_lista,
-            "pregao": pregao,
+            "pregoes": _certames_para_exibicao(pregoes_lista),
+            "pregao": _certame_para_exibicao(pregao),
             "itens": itens,
             "quantitativos_salvos": quantitativos_salvos,
             "somente_leitura": somente_leitura,
@@ -1015,9 +1047,9 @@ def quantitativo_escola(request):
                 request,
                 "pregoes/quantitativo_escola.html",
                 {
-                    "pregoes": pregoes_lista,
+                    "pregoes": _certames_para_exibicao(pregoes_lista),
                     "escolas": escolas,
-                    "pregao": pregao,
+                    "pregao": _certame_para_exibicao(pregao),
                     "escola": escola,
                     "itens_pregao": itens_pregao,
                     "quantitativos_salvos": quantidades_digitadas,
@@ -1106,9 +1138,9 @@ def quantitativo_escola(request):
         request,
         "pregoes/quantitativo_escola.html",
         {
-            "pregoes": pregoes_lista,
+            "pregoes": _certames_para_exibicao(pregoes_lista),
             "escolas": escolas,
-            "pregao": pregao,
+            "pregao": _certame_para_exibicao(pregao),
             "escola": escola,
             "itens_pregao": itens_pregao,
             "quantitativos_salvos": quantitativos_salvos,
@@ -1275,8 +1307,8 @@ def relatorio_distribuicao(request):
         request,
         "pregoes/relatorio_distribuicao.html",
         {
-            "pregoes": pregoes_lista,
-            "pregao": pregao,
+            "pregoes": _certames_para_exibicao(pregoes_lista),
+            "pregao": _certame_para_exibicao(pregao),
             "relatorio": relatorio,
             "total_itens": total_itens,
             "itens_fechados": itens_fechados,
@@ -1645,8 +1677,8 @@ def media_precos(request):
         request,
         "pregoes/media_precos.html",
         {
-            "pregoes": pregoes_lista,
-            "pregao": pregao,
+            "pregoes": _certames_para_exibicao(pregoes_lista),
+            "pregao": _certame_para_exibicao(pregao),
             "itens_pregao": itens_pregao,
         },
     )

@@ -9982,22 +9982,22 @@ def garantir_itens_chamada_publica(pregao):
 
 def calcular_status_chamada_publica(pregao):
     """
-    Calcula a situação da Chamada Pública exclusivamente a partir da adjudicação.
+    Calcula a situação da Chamada Pública pela cobertura dos fornecedores
+    participantes: adjudicação principal, cadastro reserva válido ou nova
+    adjudicação registrada ao fornecedor reserva.
 
-    Regras:
-    - Nenhum fornecedor participante possui item adjudicado: Não iniciado.
-    - Ao menos um, mas não todos, possuem item adjudicado: Em andamento.
-    - Todos os fornecedores participantes possuem ao menos um item adjudicado: Finalizado.
+    - Nenhum fornecedor contemplado: Não iniciado.
+    - Parte dos fornecedores contemplada: Em andamento.
+    - Todos contemplados em pelo menos uma dessas situações: Finalizado.
 
-    IMPORTANTE:
-    O status é calculado apenas para exibição nas telas da Chamada Pública e
-    NÃO é gravado no campo Pregao.status. Assim, o fluxo/status do Pregão
-    Presencial permanece completamente inalterado e evitamos efeitos colaterais
-    em telas que usam o status persistido do certame.
+    O cadastro reserva não equivale a adjudicação nem a contratação.
+    Sua inclusão serve exclusivamente ao cálculo de status para exibição.
+    O campo Pregao.status não é gravado por esta rotina.
     """
     if pregao.tipo_certame != Pregao.TIPO_CHAMADA_PUBLICA:
         return pregao.status
 
+    # Preserva o critério existente de participação na Chamada Pública.
     fornecedores_participantes = set(
         pregao.fornecedores.filter(
             tipo_fornecedor_chamada__in=[
@@ -10014,16 +10014,58 @@ def calcular_status_chamada_publica(pregao):
         ResultadoChamadaPublicaItem.objects.filter(
             pregao=pregao,
             status=ResultadoChamadaPublicaItem.STATUS_REGISTRADO,
+            quantidade_adjudicada__gt=0,
             fornecedor_id__in=fornecedores_participantes,
         )
+        .order_by()
         .values_list("fornecedor_id", flat=True)
         .distinct()
     )
 
-    if not fornecedores_adjudicados:
+    # Inclui fornecedores exclusivamente no cadastro reserva. Usa a
+    # quantidade cadastrada, não o saldo: uma reserva já utilizada continua
+    # sendo uma participação válida. Exclui desistentes e cancelados.
+    fornecedores_reserva = set(
+        CadastroReservaChamadaPublica.objects.filter(
+            pregao=pregao,
+            status__in=[
+                CadastroReservaChamadaPublica.STATUS_AGUARDANDO,
+                CadastroReservaChamadaPublica.STATUS_AGUARDANDO_CONTRATO,
+                CadastroReservaChamadaPublica.STATUS_CONTRATADO,
+                CadastroReservaChamadaPublica.STATUS_ATIVO,
+            ],
+            quantidade_reserva__gt=0,
+            fornecedor_id__in=fornecedores_participantes,
+        )
+        .order_by()
+        .values_list("fornecedor_id", flat=True)
+        .distinct()
+    )
+
+    # Uma nova adjudicação registrada também contempla o fornecedor, mesmo
+    # que a reserva tenha mudado de situação após uma contratação anterior.
+    fornecedores_readjudicados = set(
+        AdjudicacaoReservaChamadaPublica.objects.filter(
+            pregao=pregao,
+            status=AdjudicacaoReservaChamadaPublica.STATUS_REGISTRADO,
+            quantidade_adjudicada__gt=0,
+            fornecedor_reserva_id__in=fornecedores_participantes,
+        )
+        .order_by()
+        .values_list("fornecedor_reserva_id", flat=True)
+        .distinct()
+    )
+
+    fornecedores_contemplados = (
+        fornecedores_adjudicados
+        | fornecedores_reserva
+        | fornecedores_readjudicados
+    )
+
+    if not fornecedores_contemplados:
         return Pregao.STATUS_NAO_INICIADO
 
-    if fornecedores_participantes.issubset(fornecedores_adjudicados):
+    if fornecedores_participantes.issubset(fornecedores_contemplados):
         return Pregao.STATUS_FINALIZADO
 
     return Pregao.STATUS_EM_ANDAMENTO
