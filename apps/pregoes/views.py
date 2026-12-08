@@ -46,6 +46,7 @@ from .models import (
     Pregao,
     PregaoItem,
     PregaoFornecedor,
+    PregaoMunicipio,
     QuantitativoEscola,
     QuantitativoPregao,
     PropostaInicialItem,
@@ -268,6 +269,117 @@ def _certames_para_exibicao(certames):
     return [_certame_para_exibicao(certame) for certame in certames]
 
 
+def _cadastro_certame_editavel(tipo_certame, status_gravado, status_atual):
+    """Chamadas Públicas podem ser corrigidas inclusive após a finalização."""
+    permitidos = (Pregao.STATUS_NAO_INICIADO, Pregao.STATUS_EM_ANDAMENTO)
+    if tipo_certame == Pregao.TIPO_CHAMADA_PUBLICA:
+        permitidos += (Pregao.STATUS_FINALIZADO,)
+    return status_gravado in permitidos and status_atual in permitidos
+
+
+def _form_edicao_certame(request, pregao, edicao_protegida):
+    form = PregaoForm(request.POST if request.method == "POST" else None, instance=pregao)
+    if edicao_protegida:
+        # Não permite converter o tipo de um processo que já começou.
+        form.fields["tipo_certame"].disabled = True
+        # Fornecedores/municípios já vinculados devem continuar selecionáveis,
+        # mesmo se foram inativados posteriormente no cadastro geral.
+        for campo in ("municipios", "fornecedores"):
+            campo_form = form.fields[campo]
+            atuais = getattr(pregao, campo).all().values_list("pk", flat=True)
+            consulta = campo_form.queryset
+            campo_form.queryset = (consulta | consulta.model._default_manager.filter(pk__in=atuais)).distinct()
+    return form
+
+
+def _vinculos_cadastro_com_historico(pregao, fornecedores_ids, municipios_ids):
+    """Detecta dependências do certame em outros registros antes de remover vínculos.
+
+    Inclui propostas, lances, resultados, reserva, contratos e quantitativos
+    escolares; também considera outras relações diretas existentes nos apps.
+    Registros cancelados são preservados como histórico.
+    """
+    if not fornecedores_ids and not municipios_ids:
+        return False, False
+    modelo_fornecedor = PregaoFornecedor._meta.get_field("fornecedor").related_model
+    modelo_municipio = PregaoMunicipio._meta.get_field("municipio").related_model
+    fornecedor_com_historico = False
+    municipio_com_historico = False
+    for relacao in Pregao._meta.related_objects:
+        if not (relacao.one_to_many or relacao.one_to_one):
+            continue
+        modelo = relacao.related_model
+        if modelo in (PregaoFornecedor, PregaoMunicipio):
+            continue
+        condicoes_fornecedor = Q()
+        condicoes_municipio = Q()
+        for campo in modelo._meta.concrete_fields:
+            if not campo.is_relation or not (campo.many_to_one or campo.one_to_one):
+                continue
+            if fornecedores_ids and campo.related_model is modelo_fornecedor:
+                condicoes_fornecedor |= Q(**{f"{campo.attname}__in": fornecedores_ids})
+            if municipios_ids and campo.related_model is Escola:
+                condicoes_municipio |= Q(**{f"{campo.name}__municipio_id__in": municipios_ids})
+            if municipios_ids and campo.related_model is modelo_municipio:
+                condicoes_municipio |= Q(**{f"{campo.attname}__in": municipios_ids})
+        consulta = modelo._base_manager.filter(**{relacao.field.attname: pregao.pk})
+        if condicoes_fornecedor and not fornecedor_com_historico:
+            fornecedor_com_historico = consulta.filter(condicoes_fornecedor).exists()
+        if condicoes_municipio and not municipio_com_historico:
+            municipio_com_historico = consulta.filter(condicoes_municipio).exists()
+        if fornecedor_com_historico and municipio_com_historico:
+            break
+    # Propostas digitais ainda não importadas não têm FK para o fornecedor.
+    if fornecedores_ids and not fornecedor_com_historico:
+        hashes = [hashlib.sha256(_somente_digitos(cnpj).encode("utf-8")).hexdigest()
+                  for cnpj in modelo_fornecedor._base_manager.filter(pk__in=fornecedores_ids)
+                  .values_list("cnpj", flat=True) if _somente_digitos(cnpj)]
+        fornecedor_com_historico = PropostaDigital.objects.filter(
+            pregao=pregao, cnpj_hash__in=hashes,
+        ).exists()
+    return fornecedor_com_historico, municipio_com_historico
+
+
+def _salvar_edicao_certame_protegida(form, pregao, user):
+    """Atualiza por diferença, sem recriar os vínculos que permanecem."""
+    municipios = set(form.cleaned_data["municipios"].values_list("pk", flat=True))
+    fornecedores = list(form.cleaned_data["fornecedores"])
+    fornecedores_ids = {fornecedor.pk for fornecedor in fornecedores}
+    vinculos_municipios = list(PregaoMunicipio.objects.select_for_update().filter(pregao=pregao))
+    vinculos_fornecedores = list(PregaoFornecedor.objects.select_for_update().filter(pregao=pregao))
+    atuais_municipios = {v.municipio_id for v in vinculos_municipios}
+    atuais_fornecedores = {v.fornecedor_id for v in vinculos_fornecedores}
+    removidos_municipios = atuais_municipios - municipios
+    removidos_fornecedores = atuais_fornecedores - fornecedores_ids
+    fornecedor_com_historico, municipio_com_historico = _vinculos_cadastro_com_historico(
+        pregao, removidos_fornecedores, removidos_municipios,
+    )
+    if fornecedor_com_historico:
+        form.add_error("fornecedores", "Não é possível remover fornecedor com proposta, lance, adjudicação, reserva, contrato ou outro histórico neste certame.")
+    if municipio_com_historico:
+        form.add_error("municipios", "Não é possível remover município com quantitativo escolar, contrato ou outro histórico neste certame.")
+    if fornecedor_com_historico or municipio_com_historico:
+        return False
+
+    # O formulário atual recria todos os vínculos em save(commit=True).
+    # Salva somente os campos do certame e sincroniza os vínculos por diferença.
+    pregao = form.save(commit=False, user=user)
+    pregao.save()
+    if removidos_municipios:
+        PregaoMunicipio.objects.filter(pregao=pregao, municipio_id__in=removidos_municipios).delete()
+    if removidos_fornecedores:
+        PregaoFornecedor.objects.filter(pregao=pregao, fornecedor_id__in=removidos_fornecedores).delete()
+    for municipio_id in sorted(municipios - atuais_municipios):
+        PregaoMunicipio.objects.create(pregao=pregao, municipio_id=municipio_id)
+    ordem = max((v.ordem_inicial or 0 for v in vinculos_fornecedores), default=0)
+    for fornecedor in fornecedores:
+        if fornecedor.pk not in atuais_fornecedores:
+            ordem += 1
+            PregaoFornecedor.objects.create(pregao=pregao, fornecedor=fornecedor,
+                                            ordem_inicial=ordem, ativo_no_pregao=True)
+    return True
+
+
 def _pagina_certames_cadastrados(request, tipo):
     queryset = Pregao.objects.all()
     if tipo != "todos":
@@ -278,7 +390,14 @@ def _pagina_certames_cadastrados(request, tipo):
     pagina = paginar_queryset(request, queryset)
     # Calcula apenas os registros da página exibida, preservando a paginação
     # e o filtro dinâmico por tipo do cadastro.
-    pagina.object_list = _certames_para_exibicao(pagina.object_list)
+    certames = []
+    for original in pagina.object_list:
+        exibicao = _certame_para_exibicao(original)
+        exibicao.pode_editar_cadastro = _cadastro_certame_editavel(
+            original.tipo_certame, original.status, exibicao.status,
+        )
+        certames.append(exibicao)
+    pagina.object_list = certames
     return pagina
 
 
@@ -311,35 +430,42 @@ def pregoes(request):
     )
 
 
+@transaction.atomic
 def editar_pregao(request, pregao_id):
     filtro_tipo_certame = _filtro_tipo_certame(request)
     url_lista = f"{reverse('pregoes:pregoes')}?tipo_certame={filtro_tipo_certame}"
-    pregao = get_object_or_404(Pregao, id=pregao_id)
+    consulta = Pregao.objects.select_for_update() if request.method == "POST" else Pregao.objects.all()
+    pregao = get_object_or_404(consulta, id=pregao_id)
+    status_atual = _status_atual_certame(pregao)
 
-    if (
-        pregao.status != Pregao.STATUS_NAO_INICIADO
-        or _status_atual_certame(pregao) != Pregao.STATUS_NAO_INICIADO
-    ):
-        messages.error(
-            request,
-            "Este certame não pode ser editado porque já está em andamento ou finalizado.",
-        )
+    if not _cadastro_certame_editavel(pregao.tipo_certame, pregao.status, status_atual):
+        messages.error(request, "Este certame não pode ser editado porque já está finalizado.")
         return redirect(url_lista)
 
+    # Considera tanto o status persistido quanto o calculado. Uma Chamada
+    # Pública finalizada nunca deve passar pelo save que recria os vínculos.
+    edicao_protegida = any(
+        status != Pregao.STATUS_NAO_INICIADO
+        for status in (pregao.status, status_atual)
+    )
+    edicao_chamada_finalizada = (
+        pregao.tipo_certame == Pregao.TIPO_CHAMADA_PUBLICA
+        and Pregao.STATUS_FINALIZADO in (pregao.status, status_atual)
+    )
+    form = _form_edicao_certame(request, pregao, edicao_protegida)
     if request.method == "POST":
-        form = PregaoForm(request.POST, instance=pregao)
-
         if form.is_valid():
-            form.save(user=request.user)
-            messages.success(request, "Certame atualizado com sucesso.")
-            return redirect(url_lista)
-
+            if edicao_protegida:
+                salvo = _salvar_edicao_certame_protegida(form, pregao, request.user)
+            else:
+                form.save(user=request.user)
+                salvo = True
+            if salvo:
+                messages.success(request, "Certame atualizado com sucesso.")
+                return redirect(url_lista)
         messages.error(request, "Verifique os dados informados no formulário.")
-    else:
-        form = PregaoForm(instance=pregao)
 
     pregoes_pagina = _pagina_certames_cadastrados(request, filtro_tipo_certame)
-
     return render(
         request,
         "pregoes/pregoes.html",
@@ -348,10 +474,11 @@ def editar_pregao(request, pregao_id):
             "pregoes": pregoes_pagina,
             "modo_edicao": True,
             "pregao_edicao": pregao,
+            "edicao_protegida": edicao_protegida,
+            "edicao_chamada_finalizada": edicao_chamada_finalizada,
             "filtro_tipo_certame": filtro_tipo_certame,
         },
     )
-
 
 
 def editar_ordenador_despesas(request, pregao_id):

@@ -196,6 +196,17 @@
             Editando:
             <strong>{{ pregao_edicao.get_tipo_certame_display }} {{ pregao_edicao.numero }}/{{ pregao_edicao.ano }}</strong>
         </p>
+        {% if edicao_protegida %}
+        <div class="alert alert-warning" style="padding:12px; margin-bottom:14px; border:1px solid #fcd34d; border-radius:8px; background:#fffbeb; color:#92400e;">
+            {% if edicao_chamada_finalizada %}
+            <strong>Chamada Pública finalizada — edição permitida.</strong>
+            É possível vincular outros fornecedores participantes. Se um novo fornecedor ainda não possuir adjudicação ou cadastro reserva válido, o status calculado poderá voltar para Em andamento. O vínculo não gera adjudicação automaticamente.
+            {% else %}
+            <strong>Certame em andamento.</strong>
+            {% endif %}
+            Os dados do cadastro podem ser corrigidos. O tipo de certame permanece protegido, assim como fornecedores e municípios com histórico vinculado. A ordem e a situação dos fornecedores existentes serão preservadas. Alterar número ou ano pode modificar o endereço amigável da proposta digital.
+        </div>
+        {% endif %}
         {% else %}
         <h2>Novo Certame</h2>
         {% endif %}
@@ -396,7 +407,7 @@
                                 </a>
                                 {% endif %}
 
-                                {% if pregao.status == "nao_iniciado" %}
+                                {% if pregao.pode_editar_cadastro %}
                                 <a class="btn btn-primary" href="{% url 'pregoes:editar_pregao' pregao.id %}?tipo_certame={{ filtro_tipo_certame|urlencode }}">
                                     Editar
                                 </a>
