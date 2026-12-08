@@ -1,0 +1,69 @@
+<p class="itens-contagem">{{ itens.paginator.count }} ite{{ itens.paginator.count|pluralize:"m,ns" }} encontrado{{ itens.paginator.count|pluralize:"s" }}.</p>
+<div class="table-wrapper">
+    <table>
+        <thead>
+            <tr>
+                <th>Item</th>
+                <th>Unidade</th>
+                <th>Descrição</th>
+                <th>Status</th>
+                <th>Ações</th>
+            </tr>
+        </thead>
+
+        <tbody>
+            {% for item in itens %}
+            <tr>
+                <td>{{ item.nome_item }}</td>
+                <td>{{ item.get_unidade_medida_display }}</td>
+                <td title="{{ item.descricao }}">{{ item.descricao|truncatechars:60 }}</td>
+                <td>
+                    {% if item.ativo %}
+                    <span class="badge badge-success">Ativo</span>
+                    {% else %}
+                    <span class="badge badge-danger">Inativo</span>
+                    {% endif %}
+                </td>
+                <td>
+                    <div class="actions">
+                        <a class="btn btn-primary" href="{% url 'cadastros:editar_item' item.id %}?busca={{ busca_itens|urlencode:"" }}&amp;page={{ itens.number }}">
+                            Editar
+                        </a>
+
+                        {% if item.ativo %}
+                        <a class="btn btn-danger" href="{% url 'cadastros:alternar_status_item' item.id %}?busca={{ busca_itens|urlencode:"" }}&amp;page={{ itens.number }}"
+                            onclick="return confirm('Tem certeza que deseja inativar este item?');">
+                            Inativar
+                        </a>
+                        {% else %}
+                        <a class="btn btn-success" href="{% url 'cadastros:alternar_status_item' item.id %}?busca={{ busca_itens|urlencode:"" }}&amp;page={{ itens.number }}"
+                            onclick="return confirm('Tem certeza que deseja ativar este item?');">
+                            Ativar
+                        </a>
+                        {% endif %}
+                    </div>
+                </td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="5">{% if busca_itens %}Nenhum item encontrado para esta pesquisa.{% else %}Nenhum item cadastrado.{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% if itens.has_other_pages %}
+<div class="pagination" style="display:flex; align-items:center; justify-content:center; gap:8px; margin-top:16px; flex-wrap:wrap;">
+    {% if itens.has_previous %}
+    <a class="btn btn-secondary" data-pagina-itens href="?busca={{ busca_itens|urlencode:"" }}&amp;page={{ itens.previous_page_number }}">Anterior</a>
+    {% endif %}
+
+    <span style="font-weight:700; color:#475569;">
+        Página {{ itens.number }} de {{ itens.paginator.num_pages }}
+    </span>
+
+    {% if itens.has_next %}
+    <a class="btn btn-secondary" data-pagina-itens href="?busca={{ busca_itens|urlencode:"" }}&amp;page={{ itens.next_page_number }}">Próxima</a>
+    {% endif %}
+</div>
+{% endif %}

@@ -1,0 +1,69 @@
+<p class="escolas-contagem">{{ escolas.paginator.count }} escola{{ escolas.paginator.count|pluralize:"s" }} encontrada{{ escolas.paginator.count|pluralize:"s" }}.</p>
+<div class="table-wrapper">
+    <table>
+        <thead>
+            <tr>
+                <th>Escola</th>
+                <th>CNPJ</th>
+                <th>Município</th>
+                <th>Status</th>
+                <th>Ações</th>
+            </tr>
+        </thead>
+
+        <tbody>
+            {% for escola in escolas %}
+            <tr>
+                <td>{{ escola.nome_escola }}</td>
+                <td>{{ escola.cnpj }}</td>
+                <td>{{ escola.municipio.nome }}</td>
+                <td>
+                    {% if escola.ativo %}
+                    <span class="badge badge-success">Ativa</span>
+                    {% else %}
+                    <span class="badge badge-danger">Inativa</span>
+                    {% endif %}
+                </td>
+                <td>
+                    <div class="actions">
+                        <a class="btn btn-primary" href="{% url 'cadastros:editar_escola' escola.id %}?busca={{ busca_escolas|urlencode:"" }}&amp;page={{ escolas.number }}">
+                            Editar
+                        </a>
+
+                        {% if escola.ativo %}
+                        <a class="btn btn-danger" href="{% url 'cadastros:alternar_status_escola' escola.id %}?busca={{ busca_escolas|urlencode:"" }}&amp;page={{ escolas.number }}"
+                            onclick="return confirm('Tem certeza que deseja inativar esta escola?');">
+                            Inativar
+                        </a>
+                        {% else %}
+                        <a class="btn btn-success" href="{% url 'cadastros:alternar_status_escola' escola.id %}?busca={{ busca_escolas|urlencode:"" }}&amp;page={{ escolas.number }}"
+                            onclick="return confirm('Tem certeza que deseja ativar esta escola?');">
+                            Ativar
+                        </a>
+                        {% endif %}
+                    </div>
+                </td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="5">{% if busca_escolas %}Nenhuma escola encontrada para esta pesquisa.{% else %}Nenhuma escola cadastrada.{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% if escolas.has_other_pages %}
+<div class="pagination" style="display:flex; align-items:center; justify-content:center; gap:8px; margin-top:16px; flex-wrap:wrap;">
+    {% if escolas.has_previous %}
+    <a class="btn btn-secondary" data-pagina-escolas href="?busca={{ busca_escolas|urlencode:"" }}&amp;page={{ escolas.previous_page_number }}">Anterior</a>
+    {% endif %}
+
+    <span style="font-weight:700; color:#475569;">
+        Página {{ escolas.number }} de {{ escolas.paginator.num_pages }}
+    </span>
+
+    {% if escolas.has_next %}
+    <a class="btn btn-secondary" data-pagina-escolas href="?busca={{ busca_escolas|urlencode:"" }}&amp;page={{ escolas.next_page_number }}">Próxima</a>
+    {% endif %}
+</div>
+{% endif %}

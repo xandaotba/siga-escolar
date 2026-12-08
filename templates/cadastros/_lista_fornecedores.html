@@ -1,0 +1,79 @@
+<p class="fornecedores-contagem">{{ fornecedores.paginator.count }} fornecedor{{ fornecedores.paginator.count|pluralize:"es" }} encontrado{{ fornecedores.paginator.count|pluralize:"s" }}.</p>
+<div class="table-wrapper">
+    <table>
+        <thead>
+            <tr>
+                <th>Razão Social</th>
+                <th>Tipo</th>
+                <th>CNPJ/CPF</th>
+                <th>Telefone</th>
+                <th>Status</th>
+                <th>Ações</th>
+            </tr>
+        </thead>
+
+        <tbody>
+            {% for fornecedor in fornecedores %}
+            <tr>
+                <td>{{ fornecedor.razao_social }}</td>
+                <td>{{ fornecedor.get_tipo_fornecedor_chamada_display }}</td>
+                <td>
+                    {% if fornecedor.tipo_fornecedor_chamada == "individual" and fornecedor.cpf_fornecedor_individual %}
+                    {{ fornecedor.cpf_fornecedor_individual }}
+                    {% else %}
+                    {{ fornecedor.cnpj }}
+                    {% endif %}
+                </td>
+                <td>{{ fornecedor.telefone }}</td>
+                <td>
+                    {% if fornecedor.ativo %}
+                    <span class="badge badge-success">Ativo</span>
+                    {% else %}
+                    <span class="badge badge-danger">Inativo</span>
+                    {% endif %}
+                </td>
+                <td>
+                    <div class="actions">
+                        <a class="btn btn-primary" href="{% url 'cadastros:editar_fornecedor' fornecedor.id %}?busca={{ busca_fornecedores|urlencode }}&amp;page={{ fornecedores.number }}">
+                            Editar
+                        </a>
+
+                        {% if fornecedor.ativo %}
+                        <a class="btn btn-danger"
+                            href="{% url 'cadastros:alternar_status_fornecedor' fornecedor.id %}?busca={{ busca_fornecedores|urlencode }}&amp;page={{ fornecedores.number }}"
+                            onclick="return confirm('Tem certeza que deseja inativar este fornecedor?');">
+                            Inativar
+                        </a>
+                        {% else %}
+                        <a class="btn btn-success"
+                            href="{% url 'cadastros:alternar_status_fornecedor' fornecedor.id %}?busca={{ busca_fornecedores|urlencode }}&amp;page={{ fornecedores.number }}"
+                            onclick="return confirm('Tem certeza que deseja ativar este fornecedor?');">
+                            Ativar
+                        </a>
+                        {% endif %}
+                    </div>
+                </td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="6">{% if busca_fornecedores %}Nenhum fornecedor encontrado para esta pesquisa.{% else %}Nenhum fornecedor cadastrado.{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% if fornecedores.has_other_pages %}
+<div class="pagination" style="display:flex; align-items:center; justify-content:center; gap:8px; margin-top:16px; flex-wrap:wrap;">
+    {% if fornecedores.has_previous %}
+    <a class="btn btn-secondary" data-pagina-fornecedores href="?busca={{ busca_fornecedores|urlencode }}&amp;page={{ fornecedores.previous_page_number }}">Anterior</a>
+    {% endif %}
+
+    <span style="font-weight:700; color:#475569;">
+        Página {{ fornecedores.number }} de {{ fornecedores.paginator.num_pages }}
+    </span>
+
+    {% if fornecedores.has_next %}
+    <a class="btn btn-secondary" data-pagina-fornecedores href="?busca={{ busca_fornecedores|urlencode }}&amp;page={{ fornecedores.next_page_number }}">Próxima</a>
+    {% endif %}
+</div>
+{% endif %}

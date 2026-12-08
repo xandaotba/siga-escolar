@@ -2,6 +2,7 @@ import json
 import re
 import unicodedata
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from django.contrib import messages
@@ -10,6 +11,8 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.utils.cache import add_never_cache_headers
 from django.views.decorators.http import require_GET
 
 from .forms import EscolaForm, FornecedorForm, ItemForm, MunicipioForm
@@ -441,7 +444,42 @@ def consultar_cnpj_fornecedor(request):
     )
 
 
+def _busca_fornecedores(request):
+    return request.GET.get("busca", "").strip()[:255]
+
+
+def _pagina_fornecedores(request):
+    busca = _busca_fornecedores(request)
+    queryset = Fornecedor.objects.all().order_by("razao_social", "pk")
+    # Filtra toda a base antes de paginar. Aceita partes do nome e
+    # várias palavras, independentemente de maiúsculas/minúsculas.
+    for termo in busca.split():
+        queryset = queryset.filter(razao_social__icontains=termo)
+    return {"fornecedores": paginar_queryset(request, queryset), "busca_fornecedores": busca}
+
+
+def _resposta_lista_fornecedores(request):
+    resposta = render(request, "cadastros/_lista_fornecedores.html", _pagina_fornecedores(request))
+    resposta["X-SIGA-Lista-Fornecedores"] = "1"
+    add_never_cache_headers(resposta)
+    return resposta
+
+
+def _voltar_lista_fornecedores(request):
+    parametros = {}
+    busca = _busca_fornecedores(request)
+    if busca:
+        parametros["busca"] = busca
+    pagina = request.GET.get("page", "")
+    if pagina.isascii() and pagina.isdigit() and len(pagina) <= 9:
+        parametros["page"] = pagina
+    url = reverse("cadastros:fornecedores")
+    return redirect(f"{url}?{urlencode(parametros)}" if parametros else url)
+
+
 def fornecedores(request):
+    if request.method == "GET" and request.GET.get("lista") == "1":
+        return _resposta_lista_fornecedores(request)
     if request.method == "POST":
         form = FornecedorForm(request.POST)
 
@@ -454,15 +492,14 @@ def fornecedores(request):
     else:
         form = FornecedorForm()
 
-    fornecedores_queryset = Fornecedor.objects.all().order_by("razao_social")
-    fornecedores_pagina = paginar_queryset(request, fornecedores_queryset)
+    contexto_lista = _pagina_fornecedores(request)
 
     return render(
         request,
         "cadastros/fornecedores.html",
         {
             "form": form,
-            "fornecedores": fornecedores_pagina,
+            **contexto_lista,
             "modo_edicao": False,
             "fornecedor_edicao": None,
         },
@@ -471,6 +508,8 @@ def fornecedores(request):
 
 def editar_fornecedor(request, fornecedor_id):
     fornecedor = get_object_or_404(Fornecedor, id=fornecedor_id)
+    if request.method == "GET" and request.GET.get("lista") == "1":
+        return _resposta_lista_fornecedores(request)
 
     if request.method == "POST":
         form = FornecedorForm(request.POST, instance=fornecedor)
@@ -478,21 +517,20 @@ def editar_fornecedor(request, fornecedor_id):
         if form.is_valid():
             form.save()
             messages.success(request, "Fornecedor atualizado com sucesso.")
-            return redirect("cadastros:fornecedores")
+            return _voltar_lista_fornecedores(request)
 
         messages.error(request, "Verifique os dados informados no formulário.")
     else:
         form = FornecedorForm(instance=fornecedor)
 
-    fornecedores_queryset = Fornecedor.objects.all().order_by("razao_social")
-    fornecedores_pagina = paginar_queryset(request, fornecedores_queryset)
+    contexto_lista = _pagina_fornecedores(request)
 
     return render(
         request,
         "cadastros/fornecedores.html",
         {
             "form": form,
-            "fornecedores": fornecedores_pagina,
+            **contexto_lista,
             "modo_edicao": True,
             "fornecedor_edicao": fornecedor,
         },
@@ -510,10 +548,45 @@ def alternar_status_fornecedor(request, fornecedor_id):
     else:
         messages.success(request, "Fornecedor inativado com sucesso.")
 
-    return redirect("cadastros:fornecedores")
+    return _voltar_lista_fornecedores(request)
+
+
+def _busca_escolas(request):
+    return request.GET.get("busca", "").strip()[:255]
+
+
+def _pagina_escolas(request):
+    busca = _busca_escolas(request)
+    queryset = Escola.objects.all().select_related("municipio").order_by("nome_escola", "pk")
+    # Filtra toda a base antes de paginar. Aceita partes do nome e
+    # várias palavras, independentemente de maiúsculas/minúsculas.
+    for termo in busca.split():
+        queryset = queryset.filter(nome_escola__icontains=termo)
+    return {"escolas": paginar_queryset(request, queryset), "busca_escolas": busca}
+
+
+def _resposta_lista_escolas(request):
+    resposta = render(request, "cadastros/_lista_escolas.html", _pagina_escolas(request))
+    resposta["X-SIGA-Lista-Escolas"] = "1"
+    add_never_cache_headers(resposta)
+    return resposta
+
+
+def _voltar_lista_escolas(request):
+    parametros = {}
+    busca = _busca_escolas(request)
+    if busca:
+        parametros["busca"] = busca
+    pagina = request.GET.get("page", "")
+    if pagina.isascii() and pagina.isdigit() and len(pagina) <= 9:
+        parametros["page"] = pagina
+    url = reverse("cadastros:escolas")
+    return redirect(f"{url}?{urlencode(parametros)}" if parametros else url)
 
 
 def escolas(request):
+    if request.method == "GET" and request.GET.get("lista") == "1":
+        return _resposta_lista_escolas(request)
     if request.method == "POST":
         form = EscolaForm(request.POST)
 
@@ -526,15 +599,14 @@ def escolas(request):
     else:
         form = EscolaForm()
 
-    escolas_queryset = Escola.objects.all().select_related("municipio").order_by("nome_escola")
-    escolas_pagina = paginar_queryset(request, escolas_queryset)
+    contexto_lista = _pagina_escolas(request)
 
     return render(
         request,
         "cadastros/escolas.html",
         {
             "form": form,
-            "escolas": escolas_pagina,
+            **contexto_lista,
             "modo_edicao": False,
             "escola_edicao": None,
         },
@@ -543,6 +615,8 @@ def escolas(request):
 
 def editar_escola(request, escola_id):
     escola = get_object_or_404(Escola, id=escola_id)
+    if request.method == "GET" and request.GET.get("lista") == "1":
+        return _resposta_lista_escolas(request)
 
     if request.method == "POST":
         form = EscolaForm(request.POST, instance=escola)
@@ -550,21 +624,20 @@ def editar_escola(request, escola_id):
         if form.is_valid():
             form.save()
             messages.success(request, "Escola atualizada com sucesso.")
-            return redirect("cadastros:escolas")
+            return _voltar_lista_escolas(request)
 
         messages.error(request, "Verifique os dados informados no formulário.")
     else:
         form = EscolaForm(instance=escola)
 
-    escolas_queryset = Escola.objects.all().select_related("municipio").order_by("nome_escola")
-    escolas_pagina = paginar_queryset(request, escolas_queryset)
+    contexto_lista = _pagina_escolas(request)
 
     return render(
         request,
         "cadastros/escolas.html",
         {
             "form": form,
-            "escolas": escolas_pagina,
+            **contexto_lista,
             "modo_edicao": True,
             "escola_edicao": escola,
         },
@@ -582,10 +655,45 @@ def alternar_status_escola(request, escola_id):
     else:
         messages.success(request, "Escola inativada com sucesso.")
 
-    return redirect("cadastros:escolas")
+    return _voltar_lista_escolas(request)
+
+
+def _busca_itens(request):
+    return request.GET.get("busca", "").strip()[:255]
+
+
+def _pagina_itens(request):
+    busca = _busca_itens(request)
+    queryset = Item.objects.all().order_by("nome_item", "pk")
+    # Filtra toda a base antes de paginar. Aceita partes do nome e
+    # várias palavras, independentemente de maiúsculas/minúsculas.
+    for termo in busca.split():
+        queryset = queryset.filter(nome_item__icontains=termo)
+    return {"itens": paginar_queryset(request, queryset), "busca_itens": busca}
+
+
+def _resposta_lista_itens(request):
+    resposta = render(request, "cadastros/_lista_itens.html", _pagina_itens(request))
+    resposta["X-SIGA-Lista-Itens"] = "1"
+    add_never_cache_headers(resposta)
+    return resposta
+
+
+def _voltar_lista_itens(request):
+    parametros = {}
+    busca = _busca_itens(request)
+    if busca:
+        parametros["busca"] = busca
+    pagina = request.GET.get("page", "")
+    if pagina.isascii() and pagina.isdigit() and len(pagina) <= 9:
+        parametros["page"] = pagina
+    url = reverse("cadastros:itens")
+    return redirect(f"{url}?{urlencode(parametros)}" if parametros else url)
 
 
 def itens(request):
+    if request.method == "GET" and request.GET.get("lista") == "1":
+        return _resposta_lista_itens(request)
     garantir_unidades_medida_padrao()
 
     if request.method == "POST":
@@ -600,8 +708,7 @@ def itens(request):
     else:
         form = ItemForm()
 
-    itens_queryset = Item.objects.all().order_by("nome_item")
-    itens_pagina = paginar_queryset(request, itens_queryset)
+    contexto_lista = _pagina_itens(request)
     unidades_medida_lista = UnidadeMedida.objects.filter(ativo=True).order_by("nome")
 
     return render(
@@ -609,7 +716,7 @@ def itens(request):
         "cadastros/itens.html",
         {
             "form": form,
-            "itens": itens_pagina,
+            **contexto_lista,
             "unidades_medida": unidades_medida_lista,
             "modo_edicao": False,
             "item_edicao": None,
@@ -618,9 +725,11 @@ def itens(request):
 
 
 def editar_item(request, item_id):
-    garantir_unidades_medida_padrao()
-
     item = get_object_or_404(Item, id=item_id)
+    if request.method == "GET" and request.GET.get("lista") == "1":
+        return _resposta_lista_itens(request)
+
+    garantir_unidades_medida_padrao()
 
     if request.method == "POST":
         form = ItemForm(request.POST, instance=item)
@@ -628,13 +737,13 @@ def editar_item(request, item_id):
         if form.is_valid():
             form.save()
             messages.success(request, "Item atualizado com sucesso.")
-            return redirect("cadastros:itens")
+            return _voltar_lista_itens(request)
 
         messages.error(request, "Verifique os dados informados no formulário.")
     else:
         form = ItemForm(instance=item)
 
-    itens_lista = Item.objects.all().order_by("nome_item")
+    contexto_lista = _pagina_itens(request)
     unidades_medida_lista = UnidadeMedida.objects.filter(ativo=True).order_by("nome")
 
     unidade_atual = None
@@ -649,7 +758,7 @@ def editar_item(request, item_id):
         "cadastros/itens.html",
         {
             "form": form,
-            "itens": itens_lista,
+            **contexto_lista,
             "unidades_medida": unidades_medida_lista,
             "modo_edicao": True,
             "item_edicao": item,
@@ -668,4 +777,4 @@ def alternar_status_item(request, item_id):
     else:
         messages.success(request, "Item inativado com sucesso.")
 
-    return redirect("cadastros:itens")
+    return _voltar_lista_itens(request)

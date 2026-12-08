@@ -40,6 +40,18 @@
     font-size: 14px;
 }
 
+    .texto-ajuda { color: #64748b; font-size: 12px; margin-top: 4px; }
+    #id_busca_itens {
+        width: 100%;
+        box-sizing: border-box;
+        min-height: 40px;
+    }
+    .itens-contagem {
+        color: #64748b;
+        font-size: 12px;
+        margin: 8px 0;
+    }
+    #status_busca_itens:not(:empty) { margin: 6px 0; }
 </style>
 
 {% if messages %}
@@ -134,75 +146,113 @@
     <div class="card">
         <h2>Itens Cadastrados</h2>
 
-        <div class="table-wrapper">
-            <table>
-                <thead>
-                    <tr>
-                        <th>Item</th>
-                        <th>Unidade</th>
-                        <th>Descrição</th>
-                        <th>Status</th>
-                        <th>Ações</th>
-                    </tr>
-                </thead>
-
-                <tbody>
-                    {% for item in itens %}
-                    <tr>
-                        <td>{{ item.nome_item }}</td>
-                        <td>{{ item.get_unidade_medida_display }}</td>
-                        <td title="{{ item.descricao }}">{{ item.descricao|truncatechars:60 }}</td>
-                        <td>
-                            {% if item.ativo %}
-                            <span class="badge badge-success">Ativo</span>
-                            {% else %}
-                            <span class="badge badge-danger">Inativo</span>
-                            {% endif %}
-                        </td>
-                        <td>
-                            <div class="actions">
-                                <a class="btn btn-primary" href="{% url 'cadastros:editar_item' item.id %}">
-                                    Editar
-                                </a>
-
-                                {% if item.ativo %}
-                                <a class="btn btn-danger" href="{% url 'cadastros:alternar_status_item' item.id %}"
-                                    onclick="return confirm('Tem certeza que deseja inativar este item?');">
-                                    Inativar
-                                </a>
-                                {% else %}
-                                <a class="btn btn-success" href="{% url 'cadastros:alternar_status_item' item.id %}"
-                                    onclick="return confirm('Tem certeza que deseja ativar este item?');">
-                                    Ativar
-                                </a>
-                                {% endif %}
-                            </div>
-                        </td>
-                    </tr>
-                    {% empty %}
-                    <tr>
-                        <td colspan="5">Nenhum item cadastrado.</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
+        <form method="get" id="form_busca_itens" role="search" style="margin-bottom: 8px;">
+            <div class="form-group" style="margin-bottom: 4px;">
+                <label for="id_busca_itens">Pesquisar item</label>
+                <input type="search" id="id_busca_itens" name="busca"
+                       value="{{ busca_itens }}" maxlength="255"
+                       placeholder="Digite o nome do item..."
+                       autocomplete="off" aria-controls="lista_itens">
+            </div>
+            <div class="texto-ajuda">A pesquisa é automática após 2 segundos sem digitar.</div>
+        </form>
+        <div id="status_busca_itens" class="texto-ajuda" role="status" aria-live="polite"></div>
+        <div id="lista_itens" aria-busy="false">
+            {% include "cadastros/_lista_itens.html" %}
         </div>
-        {% if itens.has_other_pages %}
-        <div class="pagination" style="display:flex; align-items:center; justify-content:center; gap:8px; margin-top:16px; flex-wrap:wrap;">
-            {% if itens.has_previous %}
-            <a class="btn btn-secondary" href="?page={{ itens.previous_page_number }}">Anterior</a>
-            {% endif %}
-
-            <span style="font-weight:700; color:#475569;">
-                Página {{ itens.number }} de {{ itens.paginator.num_pages }}
-            </span>
-
-            {% if itens.has_next %}
-            <a class="btn btn-secondary" href="?page={{ itens.next_page_number }}">Próxima</a>
-            {% endif %}
-        </div>
-        {% endif %}
     </div>
 </div>
+
+<script>
+(function () {
+    const form = document.getElementById("form_busca_itens");
+    const campo = document.getElementById("id_busca_itens");
+    const lista = document.getElementById("lista_itens");
+    const status = document.getElementById("status_busca_itens");
+    if (!form || !campo || !lista || !status || !window.fetch || !window.AbortController) return;
+
+    let temporizador = null;
+    let controlador = null;
+    let versao = 0;
+    let buscaAplicada = campo.value.trim();
+
+    function cancelarPendentes() {
+        clearTimeout(temporizador);
+        temporizador = null;
+        versao += 1;
+        if (controlador) controlador.abort();
+        controlador = null;
+        lista.setAttribute("aria-busy", "false");
+    }
+
+    async function pesquisar(pagina = 1) {
+        cancelarPendentes();
+        const atual = versao;
+        const busca = campo.value.trim();
+        const requisicao = new AbortController();
+        controlador = requisicao;
+        const url = new URL(window.location.href);
+        url.searchParams.delete("lista");
+        if (busca) url.searchParams.set("busca", busca);
+        else url.searchParams.delete("busca");
+        if (String(pagina) === "1") url.searchParams.delete("page");
+        else url.searchParams.set("page", String(pagina));
+        const urlLista = new URL(url);
+        urlLista.searchParams.set("lista", "1");
+        lista.setAttribute("aria-busy", "true");
+        status.textContent = "Pesquisando itens...";
+        try {
+            const resposta = await fetch(urlLista, {
+                signal: requisicao.signal, credentials: "same-origin", cache: "no-store"
+            });
+            if (!resposta.ok || resposta.headers.get("X-SIGA-Lista-Itens") !== "1") {
+                throw new Error("Resposta de pesquisa inválida");
+            }
+            const html = await resposta.text();
+            if (atual !== versao) return;
+            lista.innerHTML = html;
+            buscaAplicada = busca;
+            status.textContent = "";
+            // Mantém o endereço coerente com a tabela, sem recarregar o formulário.
+            try { window.history.replaceState(window.history.state, "", url); } catch (erro) { /* opcional */ }
+        } catch (erro) {
+            if (atual !== versao || erro.name === "AbortError") return;
+            status.textContent = "Não foi possível atualizar a pesquisa. Digite novamente ou pressione Enter para tentar de novo.";
+        } finally {
+            if (atual === versao) {
+                controlador = null;
+                lista.setAttribute("aria-busy", "false");
+            }
+        }
+    }
+
+    campo.addEventListener("input", function (event) {
+        cancelarPendentes();
+        status.textContent = "";
+        if (event.isComposing) return;
+        status.textContent = "Aguardando a conclusão da digitação...";
+        temporizador = setTimeout(() => pesquisar(1), 2000);
+    });
+    campo.addEventListener("compositionend", function () {
+        cancelarPendentes();
+        status.textContent = "Aguardando a conclusão da digitação...";
+        temporizador = setTimeout(() => pesquisar(1), 2000);
+    });
+    form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        pesquisar(1);
+    });
+    lista.addEventListener("click", function (event) {
+        const link = event.target.closest("a[data-pagina-itens]");
+        if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        // Se o usuário alterou a busca, não usa uma página do filtro anterior.
+        const pagina = campo.value.trim() === buscaAplicada
+            ? new URL(link.href, window.location.href).searchParams.get("page") || "1"
+            : "1";
+        pesquisar(pagina);
+    });
+})();
+</script>
 
 {% endblock %}
