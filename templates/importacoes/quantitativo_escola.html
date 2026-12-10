@@ -462,7 +462,7 @@
                         {% if linha.manual %}
                         <span class="marcador-manual">Adicionada manualmente</span>
                         {% else %}
-                        {{ linha.dados.escola_planilha|default:linha.dados.escola_texto }}
+                        {{ linha.dados.escola_planilha|default:'-' }}
                         {% endif %}
                     </td>
 
@@ -482,7 +482,7 @@
                         {% if linha.manual %}
                         <span class="marcador-manual">Adicionado manualmente</span>
                         {% else %}
-                        {{ linha.dados.item_planilha|default:linha.dados.item_texto }}
+                        {{ linha.dados.item_planilha|default:'-' }}
                         {% endif %}
                     </td>
 
@@ -525,7 +525,7 @@
                             {% if linha.dados.unidade_corrigida_id %}<option value="{{ linha.dados.unidade_corrigida_id }}" selected>{{ linha.dados.unidade_corrigida_nome }}</option>{% endif %}
                         </select>
                         {% else %}
-                        {{ linha.dados.unidade_planilha|default:linha.dados.unidade_texto }}
+                        {{ linha.dados.unidade_planilha|default:'-' }}
                         {% endif %}
                     </td>
 
