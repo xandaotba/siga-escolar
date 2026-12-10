@@ -317,11 +317,79 @@ def _formatar_data_iso_br(valor):
     return valor
 
 
+def _normalizar_cnpj_ws(dados):
+    """Adapta a API pública CNPJ.ws ao formato cadastral já usado pelo SIGA."""
+    if not isinstance(dados, dict) or not isinstance(dados.get("estabelecimento"), dict):
+        raise ValueError("Resposta cadastral incompleta")
+    estabelecimento = dados["estabelecimento"]
+
+    def descricao(objeto, campo="descricao"):
+        return objeto.get(campo) if isinstance(objeto, dict) else ""
+
+    def telefone(indice):
+        numero = _somente_digitos_cnpj(estabelecimento.get(f"telefone{indice}"))
+        ddd = _somente_digitos_cnpj(estabelecimento.get(f"ddd{indice}"))
+        return ddd + numero if len(ddd) == 2 and len(numero) in (8, 9) else numero
+
+    return {
+        "cnpj": estabelecimento.get("cnpj"),
+        "razao_social": dados.get("razao_social"),
+        "nome_fantasia": estabelecimento.get("nome_fantasia"),
+        "descricao_tipo_de_logradouro": estabelecimento.get("tipo_logradouro"),
+        "logradouro": estabelecimento.get("logradouro"),
+        "numero": estabelecimento.get("numero"),
+        "complemento": estabelecimento.get("complemento"),
+        "bairro": estabelecimento.get("bairro"),
+        "municipio": descricao(estabelecimento.get("cidade"), "nome"),
+        "uf": descricao(estabelecimento.get("estado"), "sigla"),
+        "cep": estabelecimento.get("cep"),
+        "ddd_telefone_1": telefone(1),
+        "ddd_telefone_2": telefone(2),
+        "email": estabelecimento.get("email"),
+        "porte": descricao(dados.get("porte")),
+        "descricao_situacao_cadastral": estabelecimento.get("situacao_cadastral"),
+        "natureza_juridica": descricao(dados.get("natureza_juridica")),
+        "cnae_fiscal_descricao": descricao(estabelecimento.get("atividade_principal")),
+        "data_inicio_atividade": estabelecimento.get("data_inicio_atividade"),
+        "descricao_identificador_matriz_filial": estabelecimento.get("tipo"),
+    }
+
+
+def _consultar_fontes_cnpj(cnpj):
+    """Consulta sequencial, sem repetições e sem registrar dados cadastrais em logs."""
+    fontes = (
+        ("BrasilAPI", f"https://brasilapi.com.br/api/cnpj/v1/{cnpj}", None),
+        ("CNPJ.ws", f"https://publica.cnpj.ws/cnpj/{cnpj}", _normalizar_cnpj_ws),
+    )
+    falhas = []
+    for fonte, url, normalizador in fontes:
+        requisicao = Request(url, headers={
+            "Accept": "application/json", "User-Agent": "SIGA-Escolar/1.0",
+        })
+        try:
+            with urlopen(requisicao, timeout=6) as resposta:
+                dados = json.loads(resposta.read(2_000_001).decode("utf-8"))
+            if normalizador:
+                dados = normalizador(dados)
+            # Nunca carregar informações de outro estabelecimento ou resposta vazia.
+            if (not isinstance(dados, dict)
+                    or _somente_digitos_cnpj(dados.get("cnpj")) != cnpj
+                    or not str(dados.get("razao_social") or "").strip()):
+                raise ValueError("Resposta cadastral incompatível")
+            return dados, fonte, falhas
+        except HTTPError as erro:
+            falhas.append((fonte, erro.code))
+            erro.close()
+        except (OSError, URLError, ValueError):
+            falhas.append((fonte, 503))
+    return None, None, falhas
+
+
 @login_required
 @require_GET
 def consultar_cnpj_fornecedor(request):
     """
-    Consulta cadastral de CNPJ via BrasilAPI.
+    Consulta cadastral de CNPJ via BrasilAPI, com CNPJ.ws como alternativa.
 
     A rota devolve somente os dados necessários à tela de fornecedores.
     Se a API externa estiver indisponível, o cadastro manual continua funcionando.
@@ -348,44 +416,19 @@ def consultar_cnpj_fornecedor(request):
             status=400,
         )
 
-    url = f"https://brasilapi.com.br/api/cnpj/v1/{cnpj}"
-    requisicao = Request(
-        url,
-        headers={
-            "Accept": "application/json",
-            "User-Agent": "SIGA-Escolar/1.0",
-        },
-    )
-
-    try:
-        with urlopen(requisicao, timeout=8) as resposta:
-            dados = json.loads(resposta.read().decode("utf-8"))
-    except HTTPError as erro:
-        if erro.code == 404:
-            mensagem = "CNPJ não encontrado na base de consulta."
+    dados, fonte, falhas = _consultar_fontes_cnpj(cnpj)
+    if dados is None:
+        codigos = [codigo for _, codigo in falhas]
+        if codigos and all(codigo == 404 for codigo in codigos):
+            mensagem = "CNPJ não localizado nas bases consultadas. Isso não significa que esteja inválido ou inativo. Consulte a Receita Federal e preencha os dados manualmente."
             status = 404
-        elif erro.code == 429:
-            mensagem = (
-                "O serviço de consulta recebeu muitas solicitações. "
-                "Aguarde alguns instantes e tente novamente."
-            )
+        elif 429 in codigos:
+            mensagem = "Limite de consultas atingido em uma das bases. Tente novamente mais tarde ou preencha os dados manualmente."
             status = 429
         else:
-            mensagem = "Não foi possível consultar o CNPJ neste momento."
-            status = 502
-
+            mensagem = "Não foi possível concluir a consulta nas bases externas. Confira o CNPJ na Receita Federal e preencha os dados manualmente."
+            status = 503
         return JsonResponse({"ok": False, "mensagem": mensagem}, status=status)
-    except (URLError, TimeoutError, json.JSONDecodeError):
-        return JsonResponse(
-            {
-                "ok": False,
-                "mensagem": (
-                    "Serviço de consulta de CNPJ temporariamente indisponível. "
-                    "Você pode preencher os dados manualmente."
-                ),
-            },
-            status=503,
-        )
 
     telefone = (
         dados.get("ddd_telefone_1")
@@ -405,10 +448,13 @@ def consultar_cnpj_fornecedor(request):
         if not unicodedata.combining(ch)
     )
 
-    eh_me_epp = porte_normalizado in {
-        "MICRO EMPRESA",
-        "EMPRESA DE PEQUENO PORTE",
-    }
+    if porte_normalizado in {"MICRO EMPRESA", "MICROEMPRESA", "EMPRESA DE PEQUENO PORTE"}:
+        eh_me_epp = True
+    elif porte_normalizado == "DEMAIS":
+        eh_me_epp = False
+    else:
+        # Ausência de informação não deve desmarcar a opção preenchida pelo usuário.
+        eh_me_epp = None
 
     situacao = str(
         dados.get("descricao_situacao_cadastral") or ""
@@ -417,6 +463,7 @@ def consultar_cnpj_fornecedor(request):
     return JsonResponse(
         {
             "ok": True,
+            "fonte": fonte,
             "dados": {
                 "cnpj": _formatar_cnpj(dados.get("cnpj") or cnpj),
                 "razao_social": str(dados.get("razao_social") or "").strip(),

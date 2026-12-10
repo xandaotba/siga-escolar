@@ -729,7 +729,14 @@
                 );
             }
 
+            const tipoAtual = document.getElementById("id_tipo_fornecedor_chamada")
+                || document.querySelector('[name="tipo_fornecedor_chamada"]');
+            if (somenteDigitos(inputCnpj.value) !== cnpj || (tipoAtual && tipoAtual.value === "individual")) {
+                mostrarStatusConsultaCnpj("aviso", "O CNPJ ou tipo de fornecedor mudou durante a consulta. Consulte novamente.");
+                return;
+            }
             const dados = retorno.dados || {};
+            const fonte = retorno.fonte ? " (" + retorno.fonte + ")" : "";
 
             preencherCampoSeHouver("cnpj", dados.cnpj);
             preencherCampoSeHouver("razao_social", dados.razao_social);
@@ -744,7 +751,7 @@
                 || document.querySelector('[name="fornecedor_me_epp"]');
 
             if (
-                inputMeEpp &&
+                inputMeEpp && typeof dados.fornecedor_me_epp === "boolean" &&
                 (!tipoFornecedor || tipoFornecedor.value !== "individual")
             ) {
                 inputMeEpp.checked = Boolean(dados.fornecedor_me_epp);
@@ -757,14 +764,16 @@
             if (situacao && situacao !== "ATIVA") {
                 mostrarStatusConsultaCnpj(
                     "aviso",
-                    "CNPJ localizado, mas a situação cadastral informada é " +
+                    "CNPJ localizado" + fonte + ", mas a situação cadastral informada é " +
                     situacao +
                     ". Confira os dados antes de salvar."
                 );
+            } else if (!situacao) {
+                mostrarStatusConsultaCnpj("aviso", "CNPJ localizado" + fonte + ", mas a situação cadastral não foi informada. Confira na Receita Federal.");
             } else {
                 mostrarStatusConsultaCnpj(
                     "sucesso",
-                    "CNPJ consultado com sucesso. Os dados disponíveis foram carregados no formulário."
+                    "CNPJ consultado com sucesso" + fonte + ". Os dados disponíveis foram carregados no formulário. Confira na Receita Federal antes de salvar."
                 );
             }
         } catch (erro) {
