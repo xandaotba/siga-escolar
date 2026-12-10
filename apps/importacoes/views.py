@@ -12,9 +12,11 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.http import HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.views.decorators.http import require_POST
 from django.shortcuts import redirect, render
+from django.urls import reverse
+from copy import deepcopy
 from django.utils import timezone
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Border, Side, Alignment
@@ -2877,731 +2879,326 @@ def baixar_modelo_quantitativo_escola(request):
 
 
 
-def montar_linha_manual_quantitativo_escola(
-    identificador,
-    pregao,
-    escola_id,
-    item_id,
-    unidade_id,
-    quantidade_texto,
-):
-    """
-    Monta uma linha criada manualmente na prévia da importação.
+# Importação por escola: prévia compacta, validação em lote e rascunho recuperável.
+_ESCOLA_DRAFT = 'importacao_quantitativo_escola_rascunho_v2'
+_ESCOLA_MAX_LINHAS = 10000
 
-    O identificador usa N1, N2, N3... para não ser confundido com
-    o número real da linha do Excel.
-    """
-    escola = Escola.objects.filter(id=escola_id).first() if escola_id else None
-    item = Item.objects.filter(id=item_id).first() if item_id else None
-    unidade = (
-        UnidadeMedida.objects.filter(id=unidade_id).first()
-        if unidade_id
-        else None
-    )
 
-    linha = {
-        "linha": identificador,
-        "manual": True,
-        "valido": False,
-        "acao": "Erro",
-        "erros": [],
-        "erro_escola": False,
-        "erro_item": False,
-        "erro_unidade": False,
-        "erro_quantidade": False,
-        "saldo_maximo": "",
-        "ignorar": False,
-        "escola_opcoes": [],
-        "item_opcoes": [],
-        "unidade_opcoes": [],
-        "dados": {
-            "escola_planilha": "",
-            "item_planilha": "",
-            "unidade_planilha": "",
-            "escola_texto": escola.nome_escola if escola else "",
-            "escola_id": escola.id if escola else "",
-            "escola_corrigida_id": escola.id if escola else "",
-            "escola_corrigida_nome": escola.nome_escola if escola else "",
-            "item_texto": item.nome_item if item else "",
-            "item_id": item.id if item else "",
-            "item_corrigido_id": item.id if item else "",
-            "item_corrigido_nome": item.nome_item if item else "",
-            "unidade_texto": unidade.nome if unidade else "",
-            "unidade_medida": unidade.codigo if unidade else "",
-            "unidade_corrigida_id": unidade.id if unidade else "",
-            "unidade_corrigida_nome": unidade.nome if unidade else "",
-            "quantidade": texto_celula(quantidade_texto),
-        },
+def _escola_contexto_importacao(pregao, bloquear=False):
+    escolas = list(escolas_do_pregao(pregao).order_by('nome_escola', 'pk'))
+    unidades = list(UnidadeMedida.objects.filter(ativo=True).order_by('nome', 'pk'))
+    qs = QuantitativoPregao.objects.filter(pregao=pregao, quantidade__gt=0).select_related('item').order_by('item__nome_item', 'pk')
+    existentes = QuantitativoEscola.objects.filter(pregao=pregao).order_by('pk')
+    if bloquear:
+        existentes = existentes.select_for_update()
+    if bloquear:
+        qs = qs.select_for_update(of=('self',))
+    totais = list(qs)
+    existentes = {(q.escola_id, q.item_id): q for q in existentes}
+    acumulados = {}
+    for q in existentes.values():
+        acumulados[q.item_id] = acumulados.get(q.item_id, Decimal('0')) + q.quantidade
+    return {
+        'escolas': {e.pk: e for e in escolas},
+        'itens': {q.item_id: q.item for q in totais},
+        'unidades': {u.pk: u for u in unidades},
+        'totais': {q.item_id: q.quantidade for q in totais},
+        'existentes': existentes, 'acumulados': acumulados,
     }
 
-    return recalcular_linha_quantitativo_escola(linha, pregao)
 
-def recalcular_linha_quantitativo_escola(linha, pregao):
-    if linha.get("ignorar"):
-        linha["valido"] = True
-        linha["acao"] = "Não importar"
-        linha["erros"] = []
-        linha["erro_escola"] = False
-        linha["erro_item"] = False
-        linha["erro_unidade"] = False
-        linha["erro_quantidade"] = False
-        linha["saldo_maximo"] = ""
-        return linha
+def _escola_id(valor):
+    texto = str(valor or '')
+    return int(texto) if re.fullmatch(r'[0-9]{1,18}', texto) else None
 
-    erros = linha.get("erros", [])
 
-    escola = Escola.objects.filter(id=linha["dados"].get("escola_id")).first()
-    item = Item.objects.filter(id=linha["dados"].get("item_id")).first()
-    unidade = None
+def _escola_quantidade(valor):
+    # Mantém a convenção anterior: vírgula decimal brasileira ou ponto decimal técnico.
+    texto = str(valor or '').strip().replace('\u00a0', '').replace(' ', '')
+    if len(texto) > 40 or not re.fullmatch(r'[+-]?(?:\d+(?:[.,]\d+)*|[.,]\d+)', texto):
+        raise ValueError('Informe uma quantidade numérica válida.')
+    if ',' in texto:
+        if not re.fullmatch(r'[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+),\d+', texto):
+            raise ValueError('Formato de quantidade inválido.')
+        texto = texto.replace('.', '').replace(',', '.')
+    try:
+        q = Decimal(texto)
+    except InvalidOperation:
+        raise ValueError('Informe uma quantidade numérica válida.')
+    if not q.is_finite() or q <= 0:
+        raise ValueError('A quantidade deve ser maior que zero.')
+    if q >= Decimal('1000000000') or q < Decimal('0.001') or q != q.quantize(Decimal('0.001')):
+        raise ValueError('Quantidade fora do limite: até 9 dígitos inteiros e 3 casas decimais, mínimo 0,001.')
+    return q
 
-    if linha["dados"].get("unidade_corrigida_id"):
-        unidade = UnidadeMedida.objects.filter(id=linha["dados"]["unidade_corrigida_id"]).first()
 
-    if not unidade and linha["dados"].get("unidade_medida"):
-        unidade = UnidadeMedida.objects.filter(codigo=linha["dados"]["unidade_medida"]).first()
+def _escola_linha(identificador, escola='', item='', unidade='', quantidade='', manual=False):
+    return {'linha': str(identificador), 'manual': manual, 'ignorar': False,
+            'valido': False, 'acao': 'Erro', 'erros': [],
+            'dados': {'escola_planilha': escola, 'item_planilha': item, 'unidade_planilha': unidade,
+                      'escola_id': '', 'item_id': '', 'unidade_corrigida_id': '', 'quantidade': quantidade}}
 
-    erros_filtrados = []
-    for erro in erros:
-        if "Escola não encontrada" in erro:
+
+def _escola_associar(nome, objetos, campo):
+    if not nome:
+        return None
+    exatos = [o for o in objetos if getattr(o, campo).casefold() == nome.casefold()]
+    if exatos:
+        return exatos[0] if len(exatos) == 1 else None
+    chave = normalizar_texto_comparacao(nome)
+    achados = [o for o in objetos if normalizar_texto_comparacao(getattr(o, campo)) == chave]
+    return achados[0] if len(achados) == 1 else None
+
+
+def _escola_ler_previa(arquivo, contexto):
+    workbook = load_workbook(arquivo, data_only=True, read_only=True)
+    linhas = []
+    cache_escolas, cache_itens, cache_unidades = {}, {}, {}
+    try:
+        sheet = workbook.active
+        # Leitura sequencial; não materializa células vazias/estilos da planilha.
+        registros = sheet.iter_rows(max_col=4, values_only=True)
+        if not validar_cabecalho_planilha_quantitativo_escola(next(registros, ())):
+            raise ValueError('O cabeçalho da planilha não corresponde ao modelo esperado.')
+        for numero, valores in enumerate(registros, 2):
+            if numero > 100000:
+                raise ValueError('A planilha contém mais de 100.000 linhas físicas. Remova as linhas vazias excedentes.')
+            if all(texto_celula(v) == '' for v in valores):
+                continue
+            if len(linhas) >= _ESCOLA_MAX_LINHAS:
+                raise ValueError(f'Limite de {_ESCOLA_MAX_LINHAS} linhas preenchidas por importação. Divida a planilha.')
+            escola, item, unidade, quantidade = [texto_celula(v) for v in valores]
+            if any(len(v) > 1000 for v in (escola, item, unidade, quantidade)):
+                raise ValueError(f'Linha {numero}: texto de célula excede 1.000 caracteres.')
+            linha = _escola_linha(numero, escola, item, unidade, quantidade)
+            if escola not in cache_escolas:
+                cache_escolas[escola] = _escola_associar(escola, contexto['escolas'].values(), 'nome_escola')
+            if item not in cache_itens:
+                cache_itens[item] = _escola_associar(item, contexto['itens'].values(), 'nome_item')
+            if unidade not in cache_unidades:
+                cache_unidades[unidade] = buscar_unidade_medida_cadastrada(unidade)
+            e, i, u = cache_escolas[escola], cache_itens[item], cache_unidades[unidade]
+            linha['dados'].update(escola_id=e.pk if e else '', item_id=i.pk if i else '',
+                                  unidade_corrigida_id=u.pk if u and u.pk in contexto['unidades'] else '')
+            linhas.append(linha)
+    finally:
+        workbook.close()
+    if not linhas:
+        raise ValueError('A planilha não contém linhas preenchidas.')
+    return linhas
+
+
+def _escola_validar_lote(linhas, contexto, atualizar):
+    chaves = {}
+    por_item = {}
+    totais = dict(contexto['acumulados'])
+    for linha in linhas:
+        d = linha['dados']
+        e = contexto['escolas'].get(_escola_id(d.get('escola_id')))
+        i = contexto['itens'].get(_escola_id(d.get('item_id')))
+        u = contexto['unidades'].get(_escola_id(d.get('unidade_corrigida_id')))
+        d.update(escola_id=e.pk if e else '', item_id=i.pk if i else '', unidade_corrigida_id=u.pk if u else '',
+                 escola_corrigida_nome=(f'{e.nome_escola} — {e.municipio.nome}/{e.municipio.uf}' if e else ''),
+                 item_corrigido_nome=f'{i.nome_item} — {i.unidade_medida}' if i else '', unidade_corrigida_nome=str(u) if u else '')
+        linha.update(erros=[], valido=True, acao='Não importar' if linha['ignorar'] else 'Criar')
+        if linha['ignorar']:
             continue
-        if "escola informada não pertence" in erro:
-            continue
-        if "Item não encontrado" in erro:
-            continue
-        if "não existe no quantitativo do pregão" in erro:
-            continue
-        if "Unidade de medida não encontrada" in erro:
-            continue
-        if "Unidade de medida não corresponde" in erro:
-            continue
-        if "Quantidade da escola ultrapassa" in erro:
-            continue
-        if "Quantidade da escola é obrigatória" in erro:
-            continue
-        if "Quantidade da escola deve ser maior que zero" in erro:
-            continue
-        if "já possui quantitativo cadastrado" in erro:
-            continue
-        if "Combinação escola/item duplicada" in erro:
-            continue
-        erros_filtrados.append(erro)
+        erros = linha['erros']
+        if not e: erros.append('Selecione uma escola ativa dos municípios do certame.')
+        if not i: erros.append('Selecione um item com quantitativo positivo no certame.')
+        if not u: erros.append('Selecione a unidade de medida correta.')
+        elif i and not validar_item_unidade_quantitativo(i, u):
+            erros.append('A unidade selecionada não corresponde à unidade do item.')
+        try:
+            q = _escola_quantidade(d.get('quantidade'))
+        except ValueError as erro:
+            q = None
+            erros.append(str(erro))
+        if e and i:
+            chave = (e.pk, i.pk)
+            chaves.setdefault(chave, []).append(linha)
+            existente = contexto['existentes'].get(chave)
+            if existente:
+                linha['acao'] = 'Atualizar'
+                if not atualizar:
+                    erros.append('Já existe quantitativo para esta escola/item e a atualização de existentes está desmarcada.')
+            if not erros and q is not None and len(chaves[chave]) == 1:
+                totais[i.pk] = totais.get(i.pk, Decimal('0')) + q - (existente.quantidade if existente else Decimal('0'))
+                por_item.setdefault(i.pk, []).append(linha)
+    for duplicadas in chaves.values():
+        if len(duplicadas) > 1:
+            for linha in duplicadas:
+                linha['erros'].append('Combinação escola/item duplicada. Corrija ou marque Não importar.')
+    for item_id, grupo in por_item.items():
+        total = totais[item_id]
+        limite = contexto['totais'][item_id]
+        if total > limite:
+            for linha in grupo:
+                linha['erros'].append(f'Soma das escolas: {total}; quantitativo do certame: {limite}; excesso: {total - limite}. Revise as quantidades deste item.')
+    for linha in linhas:
+        linha['valido'] = not linha['erros']
+        if not linha['valido']:
+            linha['acao'] = 'Erro'
+    return linhas
 
-    if escola:
-        if not validar_escola_pertence_pregao(pregao, escola):
-            linha["erro_escola"] = True
-            linha["escola_opcoes"] = opcoes_escola_para_correcao(linha["dados"].get("escola_texto"), pregao)
-            erros_filtrados.append("A escola selecionada não pertence aos municípios vinculados ao pregão selecionado.")
-        else:
-            linha["erro_escola"] = False
-    else:
-        linha["erro_escola"] = True
-        erros_filtrados.append("Escola não encontrada entre as escolas dos municípios vinculados ao pregão.")
 
-    if item:
-        if not item_existe_no_quantitativo_pregao(pregao, item):
-            linha["erro_item"] = True
-            linha["item_opcoes"] = opcoes_item_quantitativo_pregao_para_correcao(linha["dados"].get("item_texto"), pregao)
-            erros_filtrados.append("Este item não existe no quantitativo do pregão selecionado.")
-        else:
-            linha["erro_item"] = False
-    else:
-        linha["erro_item"] = True
-        erros_filtrados.append("Item não encontrado no sistema.")
+def _escola_resumo(linhas):
+    return {'total': len(linhas), 'validos': sum(l['valido'] and not l['ignorar'] for l in linhas),
+            'erros': sum(not l['valido'] and not l['ignorar'] for l in linhas),
+            'criar': sum(l['acao'] == 'Criar' for l in linhas),
+            'atualizar': sum(l['acao'] == 'Atualizar' for l in linhas),
+            'ignorados': sum(l['ignorar'] for l in linhas)}
 
-    if unidade:
-        if item and not validar_item_unidade_quantitativo(item, unidade):
-            linha["erro_unidade"] = True
-            linha["unidade_opcoes"] = opcoes_unidade_para_correcao(linha["dados"].get("unidade_texto"))
-            erros_filtrados.append(
-                f"Unidade de medida não corresponde ao item cadastrado. "
-                f"Unidade correta do item: {item.get_unidade_medida_display()}."
-            )
-        else:
-            linha["erro_unidade"] = False
-    else:
-        linha["erro_unidade"] = True
-        erros_filtrados.append("Unidade de medida não encontrada no sistema.")
 
-    quantidade = decimal_planilha(linha["dados"].get("quantidade"))
-    linha["erro_quantidade"] = False
-    linha["saldo_maximo"] = ""
+def _escola_aplicar_edicoes(rascunho, payload):
+    if not isinstance(payload, list) or not 0 < len(payload) <= _ESCOLA_MAX_LINHAS:
+        raise ValueError(f'Envie entre 1 e {_ESCOLA_MAX_LINHAS} linhas.')
+    originais = {str(l['linha']): l for l in rascunho['linhas'] if not l.get('manual')}
+    vistas, linhas = set(), []
+    for entrada in payload:
+        if not isinstance(entrada, dict):
+            raise ValueError('Formato de linha inválido.')
+        ident = entrada.get('id')
+        if not isinstance(ident, str) or ident in vistas or (ident not in originais and not re.fullmatch(r'N[1-9][0-9]{0,8}', ident)):
+            raise ValueError('Identificador de linha inválido ou duplicado.')
+        vistas.add(ident)
+        original = originais.get(ident)
+        linha = deepcopy(original) if original else _escola_linha(ident, manual=True)
+        quantidade = entrada.get('quantidade', '')
+        if not isinstance(quantidade, str) or len(quantidade) > 1000 or not isinstance(entrada.get('ignorar'), bool):
+            raise ValueError(f'Linha {ident}: dados inválidos.')
+        linha['ignorar'] = entrada['ignorar']
+        linha.update(valido=False, acao='Não importar' if linha['ignorar'] else 'Erro', erros=[])
+        linha['dados'].update(escola_id=_escola_id(entrada.get('escola')) or '', item_id=_escola_id(entrada.get('item')) or '',
+                              unidade_corrigida_id=_escola_id(entrada.get('unidade')) or '', quantidade=quantidade)
+        linhas.append(linha)
+    if not set(originais).issubset(vistas):
+        raise ValueError('A prévia está incompleta. Reabra o rascunho antes de confirmar.')
+    return linhas
 
-    if quantidade is None:
-        linha["erro_quantidade"] = True
-        erros_filtrados.append("Quantidade da escola é obrigatória e deve ser numérica.")
-    elif quantidade <= 0:
-        linha["erro_quantidade"] = True
-        erros_filtrados.append("Quantidade da escola deve ser maior que zero.")
-    elif pregao and escola and item and item_existe_no_quantitativo_pregao(pregao, item):
-        saldo = saldo_disponivel_quantitativo_escola(pregao, escola, item)
 
-        if quantidade > saldo:
-            linha["erro_quantidade"] = True
-            linha["saldo_maximo"] = str(saldo)
-            erros_filtrados.append(
-                f"Quantidade da escola ultrapassa o saldo disponível para este item. "
-                f"Saldo máximo permitido: {saldo}."
-            )
-
-    quantitativo_existente = None
-
-    if pregao and escola and item:
-        quantitativo_existente = QuantitativoEscola.objects.filter(
-            pregao=pregao,
-            escola=escola,
-            item=item,
-        ).first()
-
-    if quantitativo_existente:
-        linha["acao"] = "Atualizar"
-    else:
-        linha["acao"] = "Criar"
-
-    linha["erros"] = erros_filtrados
-    linha["valido"] = not erros_filtrados
-    if not linha["valido"]:
-        linha["acao"] = "Erro"
-
-    return linha
+def _escola_resposta_erro(mensagem, linhas=None):
+    dados = {'ok': False, 'mensagem': mensagem}
+    if linhas is not None:
+        dados.update(linhas=[{'id': l['linha'], 'acao': l['acao'], 'erros': l['erros']} for l in linhas], resumo=_escola_resumo(linhas))
+    return JsonResponse(dados)
 
 
 @login_required
-@user_passes_test(usuario_pode_importar, login_url="dashboard")
+@user_passes_test(usuario_pode_importar, login_url='dashboard')
 def importar_quantitativo_escola(request):
-    linhas = []
-    resumo = None
-    escolas_sistema = []
-    itens_sistema = []
-    unidades_sistema = opcoes_unidade_para_correcao("")
-    pregoes = (
-        Pregao.objects.filter(
-            Q(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
-            | Q(status=Pregao.STATUS_NAO_INICIADO)
-        )
-        .prefetch_related("municipios")
-        .distinct()
-        .order_by("-ano", "-numero")
-    )
+    from uuid import uuid4
+    pregoes = Pregao.objects.filter(Q(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA) | Q(status=Pregao.STATUS_NAO_INICIADO)).prefetch_related('municipios').distinct().order_by('-ano', '-numero')
+    rascunho = request.session.get(_ESCOLA_DRAFT)
+    acao = request.POST.get('acao') if request.method == 'POST' else ''
+    if acao == 'confirmar':
+        if not rascunho or request.POST.get('rascunho') != rascunho.get('token') or str(rascunho.get('pregao')) != request.POST.get('pregao'):
+            return _escola_resposta_erro('Rascunho expirado ou substituído em outra aba. As correções permanecem nesta tela. Revalide a planilha se necessário.')
+        try:
+            linhas = _escola_aplicar_edicoes(rascunho, json.loads(request.POST.get('correcoes', '')))
+        except (ValueError, TypeError) as erro:
+            return _escola_resposta_erro(str(erro))
+        # Persiste as escolhas ANTES de consultar/gravar. Sem apagar em caso de falha.
+        rascunho['linhas'] = linhas
+        request.session[_ESCOLA_DRAFT] = rascunho
+        linha_atual = None
+        etapa = 'validação'
+        try:
+            with transaction.atomic():
+                pregao = Pregao.objects.select_for_update().filter(pk=rascunho['pregao']).first()
+                if not _certame_permite_importar_quantitativos(pregao):
+                    return _escola_resposta_erro('O certame não está mais disponível para importação. Nenhuma alteração foi gravada.')
+                contexto = _escola_contexto_importacao(pregao, bloquear=True)
+                _escola_validar_lote(linhas, contexto, rascunho['atualizar'])
+                if any(not l['valido'] for l in linhas):
+                    request.session[_ESCOLA_DRAFT] = rascunho
+                    return _escola_resposta_erro('Existem linhas com erros. Corrija as linhas destacadas ou marque Não importar. Nenhuma alteração foi gravada.', linhas)
+                # Validação em lote substitui consultas repetidas de full_clean;
+                # a chave única do banco continua protegendo contra duplicidades.
+                criar, atualizar = [], []
+                agora = timezone.now()
+                for linha in linhas:
+                    if linha['ignorar']: continue
+                    linha_atual = linha
+                    d = linha['dados']
+                    chave = (d['escola_id'], d['item_id'])
+                    q = _escola_quantidade(d['quantidade'])
+                    existente = contexto['existentes'].get(chave)
+                    if existente:
+                        existente.quantidade = q
+                        existente.atualizado_em = agora
+                        atualizar.append(existente)
+                    else:
+                        criar.append(QuantitativoEscola(pregao=pregao, escola_id=chave[0], item_id=chave[1], quantidade=q))
+                linha_atual = None
+                etapa = 'criação dos quantitativos'
+                if criar: QuantitativoEscola.objects.bulk_create(criar, batch_size=200)
+                etapa = 'atualização dos quantitativos'
+                if atualizar: QuantitativoEscola.objects.bulk_update(atualizar, ['quantidade', 'atualizado_em'], batch_size=200)
+                etapa = 'confirmação da transação'
+        except Exception as erro:
+            referencia = uuid4().hex[:10]
+            logger.exception('Importação quantitativo escola falhou. Referência=%s certame=%s linha=%s', referencia, rascunho['pregao'], linha_atual['linha'] if linha_atual else None)
+            if isinstance(erro, ValidationError):
+                detalhe = '; '.join(erro.messages)
+            elif isinstance(erro, ValueError):
+                detalhe = str(erro)
+            else:
+                detalhe = f'Falha na etapa de {etapa} ({type(erro).__name__}). Consulte o log do servidor pela referência {referencia}.'
+            if linha_atual:
+                linha_atual.update(valido=False, acao='Erro', erros=[detalhe])
+            request.session[_ESCOLA_DRAFT] = rascunho
+            return _escola_resposta_erro(f'{detalhe} Nenhuma linha desta tentativa foi gravada. As correções foram mantidas.', linhas)
+        request.session.pop(_ESCOLA_DRAFT, None)
+        for chave in ('linhas', 'pregao_id', 'atualizar'):
+            request.session.pop('importacao_quantitativo_escola_' + chave, None)
+        messages.success(request, f'Importação concluída. Criados: {len(criar)}. Atualizados: {len(atualizar)}. Não importados: {sum(l["ignorar"] for l in linhas)}.')
+        return JsonResponse({'ok': True, 'url': reverse('pregoes:quantitativo_escola') + f'?pregao={pregao.pk}'})
+
+    form = ImportacaoPlanilhaForm()
     pregao = None
-
-    pregao_id = request.POST.get("pregao") or request.GET.get("pregao")
-
-    if pregao_id:
-        pregao = Pregao.objects.filter(id=pregao_id).first()
-
-    if pregao:
-        # Listas únicas usadas por todas as linhas da prévia.
-        escolas_sistema = opcoes_escola_para_correcao("", pregao)
-        itens_sistema = opcoes_item_quantitativo_pregao_para_correcao("", pregao)
-
-    if request.method == "POST":
-        acao = request.POST.get("acao")
-
-        if not pregao:
-            messages.error(request, "Selecione um pregão válido.")
-            return redirect("importacoes:quantitativo_escola")
-
+    linhas = []
+    contexto = None
+    pregao_id = _escola_id(request.POST.get('pregao') or request.GET.get('pregao'))
+    if acao == 'validar':
+        form = ImportacaoPlanilhaForm(request.POST, request.FILES)
+        pregao = Pregao.objects.filter(pk=pregao_id).first() if pregao_id else None
         if not _certame_permite_importar_quantitativos(pregao):
-            messages.error(
-                request,
-                "Não é permitido importar quantitativos por escola em Pregão Presencial já iniciado ou finalizado.",
-            )
-            return redirect("importacoes:quantitativo_escola")
-
-        if acao == "validar":
-            form = ImportacaoPlanilhaForm(request.POST, request.FILES)
-
-            if form.is_valid():
-                arquivo = form.cleaned_data["arquivo"]
-                atualizar_existentes = form.cleaned_data["atualizar_existentes"]
-
-                try:
-                    linhas = ler_planilha_quantitativo_escola(
-                        arquivo,
-                        pregao,
-                        atualizar_existentes=atualizar_existentes,
-                    )
-                except Exception as erro:
-                    messages.error(request, str(erro))
-                    linhas = []
-
-                if linhas:
-                    validos = [linha for linha in linhas if linha["valido"]]
-                    erros = [linha for linha in linhas if not linha["valido"]]
-
-                    request.session["importacao_quantitativo_escola_linhas"] = linhas
-                    request.session["importacao_quantitativo_escola_pregao_id"] = pregao.id
-                    request.session["importacao_quantitativo_escola_atualizar"] = atualizar_existentes
-
-                    resumo = {
-                        "total": len(linhas),
-                        "validos": len(validos),
-                        "erros": len(erros),
-                        "criar": len([linha for linha in validos if linha["acao"] == "Criar"]),
-                        "atualizar": len([linha for linha in validos if linha["acao"] == "Atualizar"]),
-                        "ignorados": 0,
-                    }
-
-                    if erros:
-                        messages.warning(
-                            request,
-                            "A planilha possui erros. Corrija as linhas inválidas antes de confirmar a importação.",
-                        )
-                    else:
-                        messages.success(
-                            request,
-                            "Planilha validada com sucesso. Confira a prévia e confirme a importação.",
-                        )
-
-        elif acao == "confirmar":
-            linhas = request.session.get("importacao_quantitativo_escola_linhas", [])
-            pregao_sessao_id = request.session.get("importacao_quantitativo_escola_pregao_id")
-
-            if not linhas or not pregao_sessao_id:
-                messages.error(request, "Nenhuma importação validada foi encontrada. Envie a planilha novamente.")
-                return redirect("importacoes:quantitativo_escola")
-
-            pregao = Pregao.objects.filter(id=pregao_sessao_id).first()
-
-            if not pregao:
-                messages.error(request, "Pregão da importação não encontrado.")
-                return redirect("importacoes:quantitativo_escola")
-
-            if pregao.status != Pregao.STATUS_NAO_INICIADO:
-                messages.error(
-                    request,
-                    "Não é permitido importar quantitativos de escola em pregão já iniciado ou finalizado.",
-                )
-                return redirect("importacoes:quantitativo_escola")
-
-            # Linhas manuais são reconstruídas a partir do POST a cada
-            # confirmação. Assim evitamos duplicá-las quando a tela volta
-            # com erros de validação.
-            linhas = [
-                linha
-                for linha in linhas
-                if not linha.get("manual")
-            ]
-
-            identificadores_manuais = []
-            for identificador in request.POST.getlist("linha_manual_id"):
-                identificador = str(identificador or "").strip()
-
-                if (
-                    re.fullmatch(r"N\d+", identificador)
-                    and identificador not in identificadores_manuais
-                ):
-                    identificadores_manuais.append(identificador)
-
-            for identificador in identificadores_manuais:
-                linha_manual = montar_linha_manual_quantitativo_escola(
-                    identificador=identificador,
-                    pregao=pregao,
-                    escola_id=request.POST.get(
-                        f"escola_corrigida_{identificador}",
-                        "",
-                    ),
-                    item_id=request.POST.get(
-                        f"item_corrigido_{identificador}",
-                        "",
-                    ),
-                    unidade_id=request.POST.get(
-                        f"unidade_corrigida_{identificador}",
-                        "",
-                    ),
-                    quantidade_texto=request.POST.get(
-                        f"quantidade_corrigida_{identificador}",
-                        "",
-                    ),
-                )
-                linhas.append(linha_manual)
-
-            # Preserva a posição visual escolhida pelo usuário para as linhas
-            # manuais caso a confirmação volte à tela por algum erro.
-            for indice_padrao, linha in enumerate(linhas, start=1):
-                try:
-                    linha["ordem_visual"] = int(
-                        request.POST.get(
-                            f"ordem_visual_{linha['linha']}",
-                            indice_padrao,
-                        )
-                    )
-                except (TypeError, ValueError):
-                    linha["ordem_visual"] = indice_padrao
-
-            linhas.sort(
-                key=lambda linha: (
-                    linha.get("ordem_visual", 999999),
-                    str(linha.get("linha", "")),
-                )
-            )
-
-            for linha in linhas:
-                # Quando o usuário marca "Não importar", a linha inteira é ignorada:
-                # não bloqueia a confirmação e não será gravada no banco.
-                linha["ignorar"] = request.POST.get(f"nao_importar_{linha['linha']}") == "1"
-
-                if linha["ignorar"]:
-                    linha = recalcular_linha_quantitativo_escola(linha, pregao)
-                    continue
-
-                # "Escola Sistema" existe em todas as linhas.
-                # O usuário pode manter a associação automática ou trocar manualmente.
-                escola_corrigida = obter_escola_por_correcao(request, linha["linha"])
-
-                if escola_corrigida and validar_escola_pertence_pregao(pregao, escola_corrigida):
-                    linha["dados"]["escola_id"] = escola_corrigida.id
-                    linha["dados"]["escola_corrigida_id"] = escola_corrigida.id
-                    linha["dados"]["escola_corrigida_nome"] = escola_corrigida.nome_escola
-                    linha["dados"]["escola_texto"] = escola_corrigida.nome_escola
-                else:
-                    linha["dados"]["escola_id"] = ""
-                    linha["dados"]["escola_corrigida_id"] = ""
-                    linha["dados"]["escola_corrigida_nome"] = ""
-
-                # "Item Sistema" também existe em todas as linhas e contém
-                # somente itens com QuantitativoPregao no certame selecionado.
-                item_corrigido = obter_item_por_correcao(request, linha["linha"])
-
-                if item_corrigido and item_existe_no_quantitativo_pregao(pregao, item_corrigido):
-                    linha["dados"]["item_id"] = item_corrigido.id
-                    linha["dados"]["item_corrigido_id"] = item_corrigido.id
-                    linha["dados"]["item_corrigido_nome"] = item_corrigido.nome_item
-                    linha["dados"]["item_texto"] = item_corrigido.nome_item
-                else:
-                    linha["dados"]["item_id"] = ""
-                    linha["dados"]["item_corrigido_id"] = ""
-                    linha["dados"]["item_corrigido_nome"] = ""
-
-                if linha.get("erro_unidade") or linha.get("manual"):
-                    unidade_corrigida = obter_unidade_por_correcao(request, linha["linha"])
-
-                    if unidade_corrigida:
-                        linha["dados"]["unidade_corrigida_id"] = unidade_corrigida.id
-                        linha["dados"]["unidade_corrigida_nome"] = unidade_corrigida.nome
-                        linha["dados"]["unidade_medida"] = unidade_corrigida.codigo
-                        linha["dados"]["unidade_texto"] = unidade_corrigida.nome
-                    elif linha.get("manual"):
-                        linha["dados"]["unidade_corrigida_id"] = ""
-                        linha["dados"]["unidade_corrigida_nome"] = ""
-                        linha["dados"]["unidade_medida"] = ""
-                        linha["dados"]["unidade_texto"] = ""
-
-                quantidade_corrigida = request.POST.get(
-                    f"quantidade_corrigida_{linha['linha']}",
-                    "",
-                ).strip()
-
-                if quantidade_corrigida:
-                    linha["dados"]["quantidade"] = quantidade_corrigida
-
-                linha = recalcular_linha_quantitativo_escola(linha, pregao)
-
-            # Verifica duplicidade depois das correções.
-            chaves_finais = set()
-
-            for linha in linhas:
-                if linha.get("ignorar"):
-                    continue
-
-                escola_id = linha["dados"].get("escola_id")
-                item_id = linha["dados"].get("item_id")
-
-                if escola_id and item_id:
-                    chave = f"{escola_id}|{item_id}"
-
-                    if chave in chaves_finais:
-                        linha["valido"] = False
-                        linha["acao"] = "Erro"
-                        linha["erro_item"] = True
-                        linha["item_opcoes"] = opcoes_item_quantitativo_pregao_para_correcao(
-                            linha["dados"].get("item_texto"),
-                            pregao,
-                        )
-
-                        # Garante apenas uma ocorrência da mensagem.
-                        linha["erros"] = [
-                            erro
-                            for erro in linha.get("erros", [])
-                            if "Combinação escola/item duplicada" not in erro
-                        ]
-                        linha["erros"].append(
-                            "Combinação escola/item duplicada dentro da própria planilha após correção. "
-                            "Selecione outro item na coluna Item Sistema ou marque Não importar esta linha."
-                        )
-                    else:
-                        chaves_finais.add(chave)
-
-            linhas_invalidas = [
-                linha for linha in linhas
-                if not linha.get("ignorar") and not linha.get("valido")
-            ]
-
-            if linhas_invalidas:
-                request.session["importacao_quantitativo_escola_linhas"] = linhas
-
-                # Informa exatamente quais linhas ainda precisam de decisão do usuário.
-                linhas_item_pendente = [
-                    linha for linha in linhas_invalidas
-                    if linha.get("erro_item")
-                ]
-                linhas_quantidade_pendente = [
-                    linha for linha in linhas_invalidas
-                    if linha.get("erro_quantidade")
-                ]
-                linhas_outros_erros = [
-                    linha for linha in linhas_invalidas
-                    if not linha.get("erro_item")
-                    and not linha.get("erro_quantidade")
-                ]
-
-                partes_mensagem = []
-
-                if linhas_item_pendente:
-                    numeros = ", ".join(str(linha["linha"]) for linha in linhas_item_pendente)
-                    partes_mensagem.append(
-                        f"Itens ainda não resolvidos nas linhas: {numeros}. "
-                        "Selecione um item na coluna Item Sistema ou marque Não importar esta linha."
-                    )
-
-                if linhas_quantidade_pendente:
-                    numeros = ", ".join(
-                        str(linha["linha"]) for linha in linhas_quantidade_pendente
-                    )
-                    partes_mensagem.append(
-                        f"Quantidades ainda não resolvidas nas linhas: {numeros}. "
-                        "Corrija a quantidade na própria prévia ou marque Não importar esta linha."
-                    )
-
-                if linhas_outros_erros:
-                    numeros = ", ".join(str(linha["linha"]) for linha in linhas_outros_erros)
-                    partes_mensagem.append(
-                        f"Também existem outros erros pendentes nas linhas: {numeros}. "
-                        "Revise Escola Sistema ou Correção da Unidade antes de confirmar."
-                    )
-
-                messages.error(request, " ".join(partes_mensagem))
-
-                ignorados = [linha for linha in linhas if linha.get("ignorar")]
-                validos = [
-                    linha for linha in linhas
-                    if linha.get("valido") and not linha.get("ignorar")
-                ]
-                erros = [
-                    linha for linha in linhas
-                    if not linha.get("valido") and not linha.get("ignorar")
-                ]
-                resumo = {
-                    "total": len(linhas),
-                    "validos": len(validos),
-                    "erros": len(erros),
-                    "criar": len([linha for linha in validos if linha["acao"] == "Criar"]),
-                    "atualizar": len([linha for linha in validos if linha["acao"] == "Atualizar"]),
-                    "ignorados": len(ignorados),
-                }
-
-                form = ImportacaoPlanilhaForm()
-                return render(
-                    request,
-                    "importacoes/quantitativo_escola.html",
-                    {
-                        "form": form,
-                        "linhas": linhas,
-                        "resumo": resumo,
-                        "pregoes": pregoes,
-                        "pregao": pregao,
-                        "escolas_sistema": escolas_sistema,
-                        "itens_sistema": itens_sistema,
-                        "unidades_sistema": unidades_sistema,
-                    },
-                )
-
-            criados = 0
-            atualizados = 0
-            ignorados = 0
-            linha_em_processamento = None
-
+            messages.error(request, 'Selecione um certame disponível para importação.')
+        elif form.is_valid():
             try:
-                # A importação inteira é atômica: se qualquer linha falhar,
-                # nenhuma alteração desta confirmação permanece no banco.
-                with transaction.atomic():
-                    for linha in linhas:
-                        if linha.get("ignorar"):
-                            ignorados += 1
-                            continue
-
-                        linha_em_processamento = linha
-                        dados = linha["dados"]
-
-                        escola = Escola.objects.filter(
-                            id=dados.get("escola_id")
-                        ).first()
-                        item = Item.objects.filter(
-                            id=dados.get("item_id")
-                        ).first()
-
-                        if not escola:
-                            raise ValidationError(
-                                "Escola não encontrada no momento da gravação."
-                            )
-
-                        if not item:
-                            raise ValidationError(
-                                "Item não encontrado no momento da gravação."
-                            )
-
-                        if not item_existe_no_quantitativo_pregao(pregao, item):
-                            raise ValidationError(
-                                "O item selecionado não possui quantitativo no certame."
-                            )
-
-                        quantidade = decimal_planilha(dados.get("quantidade"))
-
-                        if quantidade is None:
-                            raise ValidationError(
-                                "Quantidade inválida no momento da gravação."
-                            )
-
-                        quantitativo = QuantitativoEscola.objects.filter(
-                            pregao=pregao,
-                            escola=escola,
-                            item=item,
-                        ).first()
-
-                        if quantitativo:
-                            quantitativo.quantidade = quantidade
-                            quantitativo.full_clean()
-                            quantitativo.save()
-                            atualizados += 1
-                        else:
-                            quantitativo = QuantitativoEscola(
-                                pregao=pregao,
-                                escola=escola,
-                                item=item,
-                                quantidade=quantidade,
-                            )
-                            quantitativo.full_clean()
-                            quantitativo.save()
-                            criados += 1
-
+                contexto = _escola_contexto_importacao(pregao)
+                linhas = _escola_ler_previa(form.cleaned_data['arquivo'], contexto)
+                atualizar = form.cleaned_data['atualizar_existentes']
+                _escola_validar_lote(linhas, contexto, atualizar)
+                rascunho = {'token': uuid4().hex, 'pregao': pregao.pk, 'atualizar': atualizar, 'linhas': linhas}
+                request.session[_ESCOLA_DRAFT] = rascunho
+                for chave in ('linhas', 'pregao_id', 'atualizar'):
+                    request.session.pop('importacao_quantitativo_escola_' + chave, None)
+                messages.success(request, 'Planilha lida. Confira a prévia e corrija eventuais erros antes de confirmar.')
             except Exception as erro:
-                logger.exception(
-                    "Erro ao confirmar importação de quantitativo por escola. Pregão=%s",
-                    getattr(pregao, "id", None),
-                )
-
-                # A exceção sai do bloco atomic, portanto todas as gravações
-                # desta tentativa já foram revertidas automaticamente.
-                numero_linha = (
-                    linha_em_processamento.get("linha")
-                    if linha_em_processamento
-                    else "não identificada"
-                )
-
-                if isinstance(erro, ValidationError):
-                    if hasattr(erro, "message_dict"):
-                        partes = []
-                        for campo, mensagens_campo in erro.message_dict.items():
-                            partes.append(
-                                f"{campo}: {', '.join(str(m) for m in mensagens_campo)}"
-                            )
-                        detalhe_erro = "; ".join(partes)
-                    else:
-                        detalhe_erro = "; ".join(str(m) for m in erro.messages)
-                else:
-                    detalhe_erro = str(erro).strip() or erro.__class__.__name__
-
-                if linha_em_processamento:
-                    linha_em_processamento["valido"] = False
-                    linha_em_processamento["acao"] = "Erro"
-                    mensagem_linha = (
-                        f"Falha ao gravar esta linha: {detalhe_erro}"
-                    )
-                    if mensagem_linha not in linha_em_processamento.get("erros", []):
-                        linha_em_processamento.setdefault("erros", []).append(
-                            mensagem_linha
-                        )
-
-                request.session["importacao_quantitativo_escola_linhas"] = linhas
-
-                ignorados_lista = [
-                    linha for linha in linhas if linha.get("ignorar")
-                ]
-                validos = [
-                    linha for linha in linhas
-                    if linha.get("valido") and not linha.get("ignorar")
-                ]
-                erros = [
-                    linha for linha in linhas
-                    if not linha.get("valido") and not linha.get("ignorar")
-                ]
-
-                resumo = {
-                    "total": len(linhas),
-                    "validos": len(validos),
-                    "erros": len(erros),
-                    "criar": len([
-                        linha for linha in validos if linha.get("acao") == "Criar"
-                    ]),
-                    "atualizar": len([
-                        linha for linha in validos if linha.get("acao") == "Atualizar"
-                    ]),
-                    "ignorados": len(ignorados_lista),
-                }
-
-                messages.error(
-                    request,
-                    f"A importação não foi gravada. Erro na linha {numero_linha}: "
-                    f"{detalhe_erro}. Nenhuma linha desta tentativa foi salva.",
-                )
-
-                form = ImportacaoPlanilhaForm()
-                return render(
-                    request,
-                    "importacoes/quantitativo_escola.html",
-                    {
-                        "form": form,
-                        "linhas": linhas,
-                        "resumo": resumo,
-                        "pregoes": pregoes,
-                        "pregao": pregao,
-                        "escolas_sistema": escolas_sistema,
-                        "itens_sistema": itens_sistema,
-                        "unidades_sistema": unidades_sistema,
-                    },
-                )
-
-            request.session.pop("importacao_quantitativo_escola_linhas", None)
-            request.session.pop("importacao_quantitativo_escola_pregao_id", None)
-            request.session.pop("importacao_quantitativo_escola_atualizar", None)
-
-            messages.success(
-                request,
-                f"Importação concluída para o Pregão {pregao.numero}/{pregao.ano}. "
-                f"Quantitativos criados: {criados}. Quantitativos atualizados: {atualizados}. "
-                f"Linhas não importadas: {ignorados}.",
-            )
-            return redirect("pregoes:quantitativo_escola")
-    else:
-        form = ImportacaoPlanilhaForm()
-
-    if request.method == "POST" and "form" not in locals():
-        form = ImportacaoPlanilhaForm()
-
-    return render(
-        request,
-        "importacoes/quantitativo_escola.html",
-        {
-            "form": form,
-            "linhas": linhas,
-            "resumo": resumo,
-            "pregoes": pregoes,
-            "pregao": pregao,
-            "escolas_sistema": escolas_sistema,
-            "itens_sistema": itens_sistema,
-            "unidades_sistema": unidades_sistema,
-        },
-    )
+                linhas = []
+                referencia = uuid4().hex[:10]
+                logger.exception('Erro ao ler planilha de escola. Referência=%s', referencia)
+                messages.error(request, str(erro) if isinstance(erro, ValueError) else f'Não foi possível ler a planilha ({type(erro).__name__}). Referência: {referencia}. Confira o arquivo e o log.')
+    elif rascunho and (not pregao_id or pregao_id == rascunho['pregao']):
+        pregao = Pregao.objects.filter(pk=rascunho['pregao']).first()
+        if pregao:
+            contexto = _escola_contexto_importacao(pregao)
+            linhas = rascunho['linhas']
+            _escola_validar_lote(linhas, contexto, rascunho['atualizar'])
+            form = ImportacaoPlanilhaForm(initial={'atualizar_existentes': rascunho['atualizar']})
+    elif pregao_id:
+        pregao = Pregao.objects.filter(pk=pregao_id).first()
+    contexto = contexto or {'escolas': {}, 'itens': {}, 'unidades': {}}
+    return render(request, 'importacoes/quantitativo_escola.html', {
+        'form': form, 'pregoes': pregoes, 'pregao': pregao, 'linhas': linhas,
+        'resumo': _escola_resumo(linhas) if linhas else None,
+        'rascunho_token': rascunho['token'] if linhas else '',
+        'escolas_sistema': [{'id': e.pk, 'nome': e.nome_escola, 'municipio': e.municipio.nome, 'uf': e.municipio.uf} for e in contexto['escolas'].values()],
+        'itens_sistema': [{'id': i.pk, 'nome': i.nome_item, 'unidade': i.unidade_medida} for i in contexto['itens'].values()],
+        'unidades_sistema': [{'id': u.pk, 'rotulo': str(u)} for u in contexto['unidades'].values()],
+    })
 
 
 # ============================================================

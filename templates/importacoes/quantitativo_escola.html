@@ -397,9 +397,11 @@
 {% endif %}
 
 {% if linhas %}
-<div class="card" style="margin-top:20px;">
+<div class="card" style="margin-top:20px;" id="card-previa-escola">
     <h2>Prévia da Importação{% if pregao %} — {{ pregao.get_tipo_certame_display }} {{ pregao.numero }}/{{ pregao.ano }}{% endif %}</h2>
 
+    <p style="color:#64748b; margin:8px 0;">As correções e as linhas manuais são preservadas ao tentar confirmar. As listas completas são abertas ao selecionar o campo.</p>
+    <div id="retorno-importacao-escola" role="status" aria-live="polite" style="white-space:pre-wrap; margin:10px 0;"></div>
     <div class="table-wrapper-validacao" style="margin-top:10px;">
         <table class="tabela-validacao-importacao">
             <thead>
@@ -423,7 +425,7 @@
                 <tr
                     id="linha-importacao-{{ linha.linha }}"
                     data-linha-importacao="{{ linha.linha }}"
-                    class="{% if linha.ignorar %}linha-ignorada {% endif %}{% if linha.manual %}linha-manual{% endif %}"
+                    class="{% if linha.ignorar %}linha-ignorada {% elif not linha.valido %}linha-pendente-confirmacao {% endif %}{% if linha.manual %}linha-manual{% endif %}"
                 >
                     <td class="col-linha">
                         {{ linha.linha }}
@@ -465,21 +467,14 @@
                     </td>
 
                     <td class="col-escola-sistema">
-                        <select
+                        <select data-fonte="fonte-escolas-sistema"
                             class="escola-sistema-select"
                             data-linha="{{ linha.linha }}"
                             name="escola_corrigida_{{ linha.linha }}"
                             form="form-confirmar-importacao-quantitativo-escola"
                         >
                             <option value="">Selecione...</option>
-                            {% for escola in escolas_sistema %}
-                            <option
-                                value="{{ escola.id }}"
-                                {% if escola.id == linha.dados.escola_id %}selected{% endif %}
-                            >
-                                {{ escola.nome }} — {{ escola.municipio }}/{{ escola.uf }}
-                            </option>
-                            {% endfor %}
+                            {% if linha.dados.escola_id %}<option value="{{ linha.dados.escola_id }}" selected>{{ linha.dados.escola_corrigida_nome }}</option>{% endif %}
                         </select>
                     </td>
 
@@ -492,21 +487,14 @@
                     </td>
 
                     <td class="col-item-sistema">
-                        <select
+                        <select data-fonte="fonte-itens-sistema"
                             class="item-sistema-select"
                             data-linha="{{ linha.linha }}"
                             name="item_corrigido_{{ linha.linha }}"
                             form="form-confirmar-importacao-quantitativo-escola"
                         >
                             <option value="">Selecione...</option>
-                            {% for item in itens_sistema %}
-                            <option
-                                value="{{ item.id }}"
-                                {% if item.id == linha.dados.item_id %}selected{% endif %}
-                            >
-                                {{ item.nome }} — {{ item.unidade }}
-                            </option>
-                            {% endfor %}
+                            {% if linha.dados.item_id %}<option value="{{ linha.dados.item_id }}" selected>{{ linha.dados.item_corrigido_nome }}</option>{% endif %}
                         </select>
                     </td>
 
@@ -527,21 +515,14 @@
 
                     <td class="col-unidade">
                         {% if linha.manual %}
-                        <select
+                        <select data-fonte="fonte-unidades-sistema"
                             class="unidade-manual-select"
                             data-linha="{{ linha.linha }}"
                             name="unidade_corrigida_{{ linha.linha }}"
                             form="form-confirmar-importacao-quantitativo-escola"
                         >
                             <option value="">Selecione...</option>
-                            {% for unidade in unidades_sistema %}
-                            <option
-                                value="{{ unidade.id }}"
-                                {% if unidade.id == linha.dados.unidade_corrigida_id %}selected{% endif %}
-                            >
-                                {{ unidade.rotulo }}
-                            </option>
-                            {% endfor %}
+                            {% if linha.dados.unidade_corrigida_id %}<option value="{{ linha.dados.unidade_corrigida_id }}" selected>{{ linha.dados.unidade_corrigida_nome }}</option>{% endif %}
                         </select>
                         {% else %}
                         {{ linha.dados.unidade_planilha|default:linha.dados.unidade_texto }}
@@ -549,33 +530,13 @@
                     </td>
 
                     <td class="col-unidade-correcao">
-                        {% if linha.manual %}
-                            -
-                        {% elif linha.erro_unidade %}
-                            {% if linha.unidade_opcoes %}
-                            <select
-                                class="unidade-correcao-select"
-                                data-linha="{{ linha.linha }}"
-                                name="unidade_corrigida_{{ linha.linha }}"
-                                form="form-confirmar-importacao-quantitativo-escola"
-                            >
-                                <option value="">Selecione...</option>
-                                {% for unidade in linha.unidade_opcoes %}
-                                <option
-                                    value="{{ unidade.id }}"
-                                    {% if unidade.id == linha.dados.unidade_corrigida_id %}selected{% endif %}
-                                >
-                                    {{ unidade.rotulo }}
-                                </option>
-                                {% endfor %}
-                            </select>
-                            {% else %}
-                            <span style="color:#991b1b; font-weight:800;">Nenhuma unidade cadastrada.</span>
-                            {% endif %}
-                        {% elif linha.dados.unidade_corrigida_nome %}
-                            <strong>{{ linha.dados.unidade_corrigida_nome }}</strong>
-                        {% else %}
-                            -
+                        {% if linha.manual %}-{% else %}
+                        <select class="unidade-correcao-select" data-fonte="fonte-unidades-sistema"
+                            data-linha="{{ linha.linha }}" name="unidade_corrigida_{{ linha.linha }}"
+                            form="form-confirmar-importacao-quantitativo-escola">
+                            <option value="">Selecione...</option>
+                            {% if linha.dados.unidade_corrigida_id %}<option value="{{ linha.dados.unidade_corrigida_id }}" selected>{{ linha.dados.unidade_corrigida_nome }}</option>{% endif %}
+                        </select>
                         {% endif %}
                     </td>
 
@@ -584,7 +545,7 @@
                             type="text"
                             class="quantidade-editavel-input"
                             name="quantidade_corrigida_{{ linha.linha }}"
-                            value="{{ linha.dados.quantidade }}"
+                            value="{{ linha.dados.quantidade }}" maxlength="1000"
                             placeholder="0"
                             inputmode="decimal"
                             form="form-confirmar-importacao-quantitativo-escola"
@@ -646,6 +607,7 @@
     <form id="form-confirmar-importacao-quantitativo-escola" method="post" style="margin-top:18px;">
         {% csrf_token %}
         <input type="hidden" name="acao" value="confirmar">
+        <input type="hidden" name="rascunho" value="{{ rascunho_token }}">
         {% if pregao %}
         <input type="hidden" name="pregao" value="{{ pregao.id }}">
         {% endif %}
@@ -659,9 +621,11 @@
         </p>
         {% endif %}
 
-        <button class="btn btn-success" type="submit">
+        <button class="btn btn-success" type="submit" id="confirmar-importacao-escola" disabled>
             Confirmar Importação
         </button>
+        <a class="btn btn-secondary" href="{% url 'importacoes:quantitativo_escola' %}?pregao={{ pregao.id }}" onclick="return confirm('Recuperar a última prévia e as correções guardadas nesta aba?');">Recuperar rascunho</a>
+        <noscript>Ative o JavaScript para confirmar a importação sem perder as correções.</noscript>
     </form>
 </div>
 
@@ -732,13 +696,15 @@
 
     function preencherOpcoes(select, fonte) {
         if (select && fonte) {
-            select.innerHTML = fonte.innerHTML;
+            select.dataset.fonte = fonte.id;
+            select.replaceChildren(new Option('Selecione...', ''));
         }
     }
 
-    function criarLinhaManual() {
-        contadorManual += 1;
-        const identificador = 'N' + contadorManual;
+    function criarLinhaManual(idSalvo) {
+        if (idSalvo) contadorManual = Math.max(contadorManual, Number(idSalvo.slice(1)));
+        else contadorManual += 1;
+        const identificador = idSalvo || ('N' + contadorManual);
 
         const row = document.createElement('tr');
         row.id = 'linha-importacao-' + identificador;
@@ -863,6 +829,7 @@
 
             const escola = novaLinha.querySelector('.escola-sistema-select');
             if (escola) escola.focus();
+            agendarRascunho();
         });
     }
 
@@ -882,76 +849,188 @@
     tbody.querySelectorAll('[data-linha-importacao]').forEach(registrarLinha);
     tbody.querySelectorAll('.linha-insercao').forEach(registrarSeparador);
 
-    form.addEventListener('submit', function (event) {
-        document.querySelectorAll('.linha-pendente-confirmacao').forEach(function (row) {
-            row.classList.remove('linha-pendente-confirmacao');
+    const botaoConfirmar = document.getElementById('confirmar-importacao-escola');
+    const retorno = document.getElementById('retorno-importacao-escola');
+    const token = form.querySelector('[name="rascunho"]').value;
+    const chaveLocal = 'siga.importacao.escola.' + token;
+    let enviando = false;
+    const fontes = {};
+    [fonteEscolas, fonteItens, fonteUnidades].forEach(fonte => {
+        fontes[fonte.id] = Array.from(fonte.options).map(o => [o.value, o.textContent.trim()]);
+    });
+
+    // Cada campo conserva apenas a opção escolhida. A lista inteira é montada
+    // ao receber foco, evitando milhares de opções repetidas no DOM inicial.
+    function abrirLista(select) {
+        const lista = fontes[select.dataset.fonte];
+        if (!lista || select.dataset.expandida === '1') return;
+        const valor = select.value;
+        select.replaceChildren(...lista.map(([id, rotulo]) => new Option(rotulo, id)));
+        select.value = valor;
+        select.dataset.expandida = '1';
+    }
+    function fecharLista(select) {
+        if (!select.dataset.fonte || select.dataset.expandida !== '1') return;
+        const valor = select.value;
+        const rotulo = select.selectedOptions[0]?.textContent || '';
+        select.replaceChildren(new Option('Selecione...', ''));
+        if (valor) select.add(new Option(rotulo, valor, true, true));
+        select.dataset.expandida = '0';
+    }
+    tbody.addEventListener('focusin', e => {
+        if (e.target.matches('select[data-fonte]')) abrirLista(e.target);
+    });
+    tbody.addEventListener('pointerdown', e => {
+        if (e.target.matches('select[data-fonte]')) abrirLista(e.target);
+    });
+    tbody.addEventListener('focusout', e => {
+        if (e.target.matches('select[data-fonte]')) fecharLista(e.target);
+    });
+    function valor(row, seletor) { return row.querySelector(seletor)?.value || ''; }
+    function coletar() {
+        return Array.from(tbody.querySelectorAll('[data-linha-importacao]')).map(row => ({
+            id: row.dataset.linhaImportacao,
+            escola: valor(row, '.escola-sistema-select'),
+            item: valor(row, '.item-sistema-select'),
+            unidade: valor(row, '.unidade-correcao-select, .unidade-manual-select'),
+            quantidade: valor(row, '.quantidade-editavel-input'),
+            ignorar: Boolean(row.querySelector('.nao-importar-checkbox')?.checked)
+        }));
+    }
+    function guardarLocal(linhas) {
+        try { sessionStorage.setItem(chaveLocal, JSON.stringify(linhas)); } catch (_) { /* a tela permanece editável */ }
+    }
+    let timerRascunho;
+    function agendarRascunho() {
+        clearTimeout(timerRascunho);
+        timerRascunho = setTimeout(() => { if (!enviando) guardarLocal(coletar()); }, 600);
+    }
+    tbody.addEventListener('input', agendarRascunho);
+    tbody.addEventListener('change', agendarRascunho);
+    function informar(texto, erro) {
+        retorno.textContent = texto;
+        retorno.style.color = erro ? '#991b1b' : '#1e40af';
+        retorno.style.fontWeight = '700';
+    }
+    function aplicarEscolha(select, valor) {
+        if (!select) return;
+        const escolha = (fontes[select.dataset.fonte] || []).find(o => o[0] === String(valor));
+        select.replaceChildren(new Option('Selecione...', ''));
+        if (escolha && escolha[0]) select.add(new Option(escolha[1], escolha[0], true, true));
+        select.dataset.expandida = '0';
+    }
+    // Recupera uma confirmação interrompida por falha de conexão/servidor.
+    // A chave inclui o token do rascunho, evitando misturar planilhas/certames.
+    try {
+        const salvo = JSON.parse(sessionStorage.getItem(chaveLocal) || 'null');
+        if (Array.isArray(salvo) && salvo.length) {
+            const existentes = new Map(Array.from(tbody.querySelectorAll('[data-linha-importacao]')).map(row => [row.dataset.linhaImportacao,row]));
+            if (salvo.every(l => l && typeof l.id === 'string' && (existentes.has(l.id) || /^N[1-9]\d{0,8}$/.test(l.id))) &&
+                Array.from(existentes.keys()).filter(id => !id.startsWith('N')).every(id => salvo.some(l=>l.id===id))) {
+                const ordenadas = [];
+                salvo.forEach(l => {
+                    let row = existentes.get(l.id);
+                    if (!row) {
+                        row = criarLinhaManual(l.id);
+                    }
+                    if (l.id.startsWith('N')) contadorManual = Math.max(contadorManual, Number(l.id.slice(1)));
+                    aplicarEscolha(row.querySelector('.escola-sistema-select'), l.escola);
+                    aplicarEscolha(row.querySelector('.item-sistema-select'), l.item);
+                    aplicarEscolha(row.querySelector('.unidade-correcao-select, .unidade-manual-select'), l.unidade);
+                    row.querySelector('.quantidade-editavel-input').value = l.quantidade;
+                    row.querySelector('.nao-importar-checkbox').checked = Boolean(l.ignorar);
+                    atualizarEstadoLinha(row);
+                    ordenadas.push(row);
+                });
+                tbody.replaceChildren();
+                ordenadas.forEach(row => {
+                    tbody.append(row);
+                    const sep = criarSeparador(); tbody.append(sep); registrarSeparador(sep);
+                });
+                informar('Rascunho recuperado. Confira as correções antes de confirmar.', false);
+            }
+        }
+    } catch (_) { /* se não houver armazenamento local, utiliza o rascunho do servidor */ }
+
+    function mostrarErros(data) {
+        informar(data.mensagem || 'Não foi possível concluir a importação.', true);
+        if (!Array.isArray(data.linhas)) return;
+        let primeira = null;
+        const mapa = new Map(data.linhas.map(l => [String(l.id), l]));
+        tbody.querySelectorAll('[data-linha-importacao]').forEach(row => {
+            const l = mapa.get(row.dataset.linhaImportacao);
+            if (!l) return;
+            const erros = Array.isArray(l.erros) ? l.erros : [];
+            row.classList.toggle('linha-pendente-confirmacao', erros.length > 0);
+            const badge = row.querySelector('.col-acao .badge-importacao');
+            if (badge) {
+                badge.textContent = l.acao;
+                badge.className = 'badge-importacao ' + ({'Criar':'badge-criar','Atualizar':'badge-atualizar','Não importar':'badge-ignorar'}[l.acao] || 'badge-erro');
+            }
+            const celula = row.querySelector('.col-erros');
+            celula.replaceChildren();
+            if (erros.length) {
+                const ul = document.createElement('ul');
+                erros.forEach(msg => { const li = document.createElement('li'); li.textContent=msg; ul.append(li); });
+                celula.append(ul);
+                if (!primeira) primeira = row;
+            } else { celula.textContent = l.acao === 'Não importar' ? 'Linha marcada para não importar.' : '-'; }
         });
+        if (data.resumo) {
+            const valores = document.querySelectorAll('.resumo-importacao-valor');
+            ['total','validos','erros','criar','atualizar','ignorados'].forEach((k,i)=>{if(valores[i]) valores[i].textContent=data.resumo[k];});
+        }
+        if (primeira) primeira.scrollIntoView({behavior:'smooth',block:'center'});
+    }
 
-        atualizarOrdensVisuais();
-
-        const linhasPendentes = [];
-
-        tbody.querySelectorAll('[data-linha-importacao]').forEach(function (row) {
-            const linha = row.dataset.linhaImportacao;
-            const checkbox = row.querySelector('.nao-importar-checkbox');
-
-            if (checkbox && checkbox.checked) {
+    // Não envia um campo por célula: somente quatro campos de controle e um JSON.
+    form.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        if (enviando) return;
+        clearTimeout(timerRascunho);
+        const linhas = coletar();
+        guardarLocal(linhas);
+        if (!confirm('Confirmar a importação dos quantitativos por escola com as associações e linhas adicionadas?')) return;
+        const body = new FormData();
+        ['csrfmiddlewaretoken','acao','pregao','rascunho'].forEach(nome => body.append(nome, form.querySelector(`[name="${nome}"]`).value));
+        body.append('correcoes', JSON.stringify(linhas));
+        enviando = true;
+        botaoConfirmar.disabled = true;
+        botaoConfirmar.textContent = 'Validando e gravando...';
+        tabela.style.pointerEvents = 'none';
+        const campos = Array.from(tbody.querySelectorAll('select,input,button')).map(c=>[c,c.disabled]);
+        campos.forEach(([c])=>{c.disabled=true;});
+        informar('Validando todas as escolas e gravando os quantitativos...', false);
+        let sucesso = false;
+        try {
+            const resposta = await fetch(window.location.pathname, {method:'POST', body, credentials:'same-origin', headers:{'Accept':'application/json'}});
+            if (resposta.redirected || !resposta.headers.get('content-type')?.includes('application/json')) {
+                throw new Error(resposta.redirected ? 'Sessão expirada ou acesso redirecionado.' : `Resposta inesperada do servidor (HTTP ${resposta.status}).`);
+            }
+            const data = await resposta.json();
+            if (resposta.ok && data.ok && data.url) {
+                sucesso = true;
+                try { sessionStorage.removeItem(chaveLocal); } catch (_) {}
+                window.location.assign(data.url);
                 return;
             }
-
-            const escola = row.querySelector('.escola-sistema-select');
-            const item = row.querySelector('.item-sistema-select');
-            const unidadeCorrecao = row.querySelector('.unidade-correcao-select');
-            const unidadeManual = row.querySelector('.unidade-manual-select');
-            const quantidadeEditavel = row.querySelector('.quantidade-editavel-input');
-
-            const faltandoEscola = escola && !escola.value;
-            const faltandoItem = item && !item.value;
-            const faltandoUnidade = (
-                (unidadeCorrecao && !unidadeCorrecao.value) ||
-                (unidadeManual && !unidadeManual.value)
-            );
-            const faltandoQuantidade = (
-                quantidadeEditavel && !String(quantidadeEditavel.value || '').trim()
-            );
-
-            if (
-                faltandoEscola ||
-                faltandoItem ||
-                faltandoUnidade ||
-                faltandoQuantidade
-            ) {
-                linhasPendentes.push(linha);
-                row.classList.add('linha-pendente-confirmacao');
+            mostrarErros(data);
+        } catch (erro) {
+            informar(`${erro.message || 'Falha de comunicação.'} As correções continuam na tela. Se a conexão caiu durante a gravação, confira os quantitativos antes de tentar novamente.`, true);
+        } finally {
+            if (!sucesso) {
+                enviando = false;
+                botaoConfirmar.disabled = false;
+                botaoConfirmar.textContent = 'Confirmar Importação';
+                tabela.style.pointerEvents = '';
+                campos.forEach(([c,desabilitado])=>{c.disabled=desabilitado;});
             }
-        });
-
-        if (linhasPendentes.length > 0) {
-            event.preventDefault();
-
-            alert(
-                'Existem linhas com campos pendentes: ' +
-                linhasPendentes.join(', ') +
-                '.\n\nConfira Escola Sistema, Item Sistema, Unidade de Medida e Quantidade, ou marque Não importar.'
-            );
-
-            const primeiraLinha = document.getElementById(
-                'linha-importacao-' + linhasPendentes[0]
-            );
-
-            if (primeiraLinha) {
-                primeiraLinha.scrollIntoView({
-                    behavior: 'smooth',
-                    block: 'center'
-                });
-            }
-            return;
-        }
-
-        if (!confirm('Confirmar a importação dos quantitativos por escola com as associações e linhas adicionadas?')) {
-            event.preventDefault();
         }
     });
+    document.querySelectorAll('form').forEach(outro => {
+        if (outro !== form) outro.addEventListener('submit', e => { if (enviando) { e.preventDefault(); informar('A importação está sendo processada.', false); } });
+    });
+    botaoConfirmar.disabled = false;
 })();
 </script>
 {% endif %}
