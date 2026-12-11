@@ -19,4 +19,110 @@
 
 {% include "documentos/_form_adjudicacao_chamada_publica.html" %}
 
+{% comment %}Dados enviados pelo servidor, serializados com escape seguro pelo Django.{% endcomment %}
+{{ resumo_financeiro_fornecedores|json_script:"siga-resumo-adjudicacao-dados" }}
+{{ campos_adjudicacao_restaurar|json_script:"siga-adjudicacao-post-dados" }}
+
+<style>
+    #siga-resumo-adjudicacao[hidden] { display: none !important; }
+    #siga-resumo-adjudicacao {
+        margin: 0 0 16px;
+        padding: 14px;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        background: #f8fafc;
+        color: #1e293b;
+    }
+    #siga-resumo-adjudicacao h3 { margin: 0 0 10px; font-size: 14px; }
+    .siga-resumo-financeiro-grade {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+        gap: 8px;
+    }
+    .siga-resumo-financeiro-item {
+        padding: 10px 12px;
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        min-width: 0;
+    }
+    .siga-resumo-financeiro-item span { display: block; font-size: 11px; color: #475569; margin-bottom: 5px; }
+    .siga-resumo-financeiro-item strong { display: block; font-size: 16px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .siga-resumo-financeiro-saldo strong { color: #166534; }
+    .siga-resumo-financeiro-saldo strong.siga-saldo-negativo { color: #b91c1c; }
+    #siga-resumo-adjudicacao .siga-resumo-nota { margin: 9px 0 0; font-size: 11px; color: #475569; }
+</style>
+
+<section id="siga-resumo-adjudicacao" hidden aria-label="Resumo financeiro do fornecedor" aria-live="polite">
+    <h3>Resumo financeiro do fornecedor — {{ pregao.ano }}</h3>
+    <div class="siga-resumo-financeiro-grade">
+        <div class="siga-resumo-financeiro-item"><span>CAFs vinculadas</span><strong data-resumo="cafs">—</strong></div>
+        <div class="siga-resumo-financeiro-item"><span>Limite anual</span><strong data-resumo="limite">—</strong></div>
+        <div class="siga-resumo-financeiro-item"><span>Total já adjudicado</span><strong data-resumo="principal">—</strong></div>
+        <div class="siga-resumo-financeiro-item"><span>Total em Cadastro Reserva registrado</span><strong data-resumo="reserva">—</strong></div>
+        <div class="siga-resumo-financeiro-item siga-resumo-financeiro-saldo"><span>Valor disponível para adjudicação</span><strong data-resumo="saldo">—</strong></div>
+    </div>
+    <p class="siga-resumo-nota">Todas as Chamadas Públicas do mesmo ano. Somente adjudicações registradas; cadastros reserva que ainda estão aguardando e adjudicações canceladas não entram no cálculo.{% if modo_edicao %} O valor anterior desta adjudicação é desconsiderado para permitir sua edição sem dupla contagem.{% endif %}</p>
+</section>
+
+<script>
+(function () {
+    "use strict";
+    const seletor = document.querySelector('select[name="fornecedor"]');
+    const painel = document.getElementById("siga-resumo-adjudicacao");
+    const formulario = seletor && seletor.form;
+    if (!formulario || !painel) return;
+
+    const resumo = JSON.parse(document.getElementById("siga-resumo-adjudicacao-dados").textContent) || {};
+    const dadosPost = JSON.parse(document.getElementById("siga-adjudicacao-post-dados").textContent);
+    const grupoFornecedor = seletor.closest(".form-group") || seletor;
+    grupoFornecedor.insertAdjacentElement("afterend", painel);
+
+    function atualizarResumo() {
+        const dados = Object.prototype.hasOwnProperty.call(resumo, seletor.value) ? resumo[seletor.value] : null;
+        painel.hidden = !dados;
+        if (!dados) return;
+        painel.querySelectorAll("[data-resumo]").forEach(function (el) {
+            el.textContent = dados[el.dataset.resumo] == null ? "—" : dados[el.dataset.resumo];
+            if (el.dataset.resumo === "saldo") {
+                el.classList.toggle("siga-saldo-negativo", Boolean(dados.saldo_negativo));
+            }
+        });
+    }
+
+    // Restaura inclusive campos limpos de propósito e valores inválidos,
+    // sem alterar os dados salvos nem depender do armazenamento do navegador.
+    function restaurarDados() {
+        if (!dadosPost) return;
+        Object.keys(dadosPost).forEach(function (nome) {
+            const campo = formulario.elements.namedItem(nome);
+            if (!campo || !["INPUT", "TEXTAREA", "SELECT"].includes(campo.tagName)) return;
+            campo.value = dadosPost[nome];
+            if (campo === seletor && campo.selectedIndex < 0) campo.value = "";
+        });
+    }
+
+    restaurarDados();
+    atualizarResumo();
+    seletor.addEventListener("change", atualizarResumo);
+
+    function atualizarTotaisRestaurados() {
+        if (!dadosPost) return;
+        // Aproveita o recálculo existente no formulário compartilhado.
+        if (typeof recalcularProjetoVenda === "function") {
+            recalcularProjetoVenda();
+        } else {
+            const campo = formulario.querySelector('input[name^="quantidade_"]');
+            if (campo) campo.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+    }
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", atualizarTotaisRestaurados);
+    } else {
+        atualizarTotaisRestaurados();
+    }
+})();
+</script>
+
+
 {% endblock %}

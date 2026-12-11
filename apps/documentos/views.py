@@ -10123,33 +10123,97 @@ def total_adjudicado_item_chamada(pregao, pregao_item, projeto_excluir=None):
     return queryset.aggregate(total=Sum("quantidade_adjudicada")).get("total") or Decimal("0.000")
 
 
-def total_adjudicado_fornecedor_ano(fornecedor, ano, projeto_excluir=None):
-    queryset = ResultadoChamadaPublicaItem.objects.filter(
-        fornecedor=fornecedor,
+def totais_adjudicados_por_fornecedor_ano(fornecedor_ids, ano, projeto_excluir=None):
+    """Totais separados, apenas de adjudicações registradas no ano do certame."""
+    fornecedor_ids = list(fornecedor_ids)
+    principais = ResultadoChamadaPublicaItem.objects.filter(
+        fornecedor_id__in=fornecedor_ids,
         pregao__ano=ano,
         status=ResultadoChamadaPublicaItem.STATUS_REGISTRADO,
     )
+    if projeto_excluir is not None:
+        principais = principais.exclude(projeto=projeto_excluir)
 
-    if projeto_excluir:
-        queryset = queryset.exclude(projeto=projeto_excluir)
-
-    total_principal = (
-        queryset.aggregate(total=Sum("valor_total")).get("total")
-        or Decimal("0.00")
+    reservas = AdjudicacaoReservaChamadaPublica.objects.filter(
+        fornecedor_reserva_id__in=fornecedor_ids,
+        pregao__ano=ano,
+        status=AdjudicacaoReservaChamadaPublica.STATUS_REGISTRADO,
     )
-
-    total_reserva = (
-        AdjudicacaoReservaChamadaPublica.objects.filter(
-            fornecedor_reserva=fornecedor,
-            pregao__ano=ano,
-            status=AdjudicacaoReservaChamadaPublica.STATUS_REGISTRADO,
+    # CadastroReservaChamadaPublica (Aguardando) não representa adjudicação.
+    # Apenas a adjudicação formal, inclusive quando aguarda contrato, conta.
+    total_principal = {
+        linha["fornecedor_id"]: linha["total"]
+        for linha in principais.order_by().values("fornecedor_id").annotate(total=Sum("valor_total"))
+    }
+    total_reserva = {
+        linha["fornecedor_reserva_id"]: linha["total"]
+        for linha in reservas.order_by().values("fornecedor_reserva_id").annotate(total=Sum("valor_total"))
+    }
+    return {
+        fornecedor_id: (
+            total_principal.get(fornecedor_id) or Decimal("0.00"),
+            total_reserva.get(fornecedor_id) or Decimal("0.00"),
         )
-        .aggregate(total=Sum("valor_total"))
-        .get("total")
-        or Decimal("0.00")
-    )
+        for fornecedor_id in fornecedor_ids
+    }
 
-    return total_principal + total_reserva
+
+def total_adjudicado_fornecedor_ano(fornecedor, ano, projeto_excluir=None):
+    principal, reserva = totais_adjudicados_por_fornecedor_ano(
+        [fornecedor.id], ano, projeto_excluir=projeto_excluir,
+    )[fornecedor.id]
+    return principal + reserva
+
+
+def renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=None):
+    fornecedores = list(fornecedores)
+    totais = totais_adjudicados_por_fornecedor_ano(
+        [fornecedor.id for fornecedor in fornecedores],
+        pregao.ano,
+        projeto_excluir=projeto,
+    )
+    resumo = {}
+    for fornecedor in fornecedores:
+        principal, reserva = totais[fornecedor.id]
+        limite = fornecedor.limite_anual_chamada_publica or Decimal("0.00")
+        saldo = limite - principal - reserva
+        resumo[str(fornecedor.id)] = {
+            "cafs": 1 if fornecedor.tipo_fornecedor_chamada == Fornecedor.TIPO_INDIVIDUAL else fornecedor.quantidade_caf_dap,
+            "limite": formatar_moeda_br(limite),
+            "principal": formatar_moeda_br(principal),
+            "reserva": formatar_moeda_br(reserva),
+            "saldo": formatar_moeda_br(saldo),
+            "saldo_negativo": saldo < 0,
+        }
+
+    dados_post = request.POST if request.method == "POST" else {}
+    campos_restaurar = None
+    if request.method == "POST":
+        campos_restaurar = {
+            nome: dados_post.get(nome, "")
+            for nome in ("fornecedor", "cronograma_entrega", "observacoes")
+        }
+        for linha in linhas_itens:
+            item_id = linha["item_pregao"].id
+            for prefixo in ("marca", "quantidade"):
+                nome = f"{prefixo}_{item_id}"
+                if nome in dados_post:
+                    campos_restaurar[nome] = dados_post.get(nome, "")
+
+    return render(
+        request,
+        "documentos/registrar_projeto_venda.html",
+        {
+            "pregao": pregao,
+            "fornecedores": fornecedores,
+            "linhas_itens": linhas_itens,
+            "projeto": projeto,
+            "modo_edicao": projeto is not None,
+            "dados_post": dados_post,
+            "resumo_financeiro_fornecedores": resumo,
+            "campos_adjudicacao_restaurar": campos_restaurar,
+        },
+    )
 
 
 def projetos_venda(request):
@@ -10637,24 +10701,20 @@ def registrar_projeto_venda(request, pregao_id):
 
         if not fornecedor_id:
             messages.error(request, "Selecione o fornecedor.")
-            return redirect("documentos:registrar_projeto_venda", pregao_id=pregao.id)
+            return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens)
 
-        fornecedor = get_object_or_404(
-            Fornecedor,
-            id=fornecedor_id,
-            tipo_fornecedor_chamada__in=[
-                Fornecedor.TIPO_INDIVIDUAL,
-                Fornecedor.TIPO_GRUPO_FORMAL,
-            ],
-        )
-
-        if not pregao.fornecedores.filter(id=fornecedor.id).exists():
-            messages.error(request, "O fornecedor selecionado não está vinculado a esta Chamada Pública.")
-            return redirect("documentos:registrar_projeto_venda", pregao_id=pregao.id)
+        fornecedor = None
+        if fornecedor_id.isascii() and fornecedor_id.isdigit() and len(fornecedor_id) <= 18:
+            fornecedor = fornecedores.filter(pk=int(fornecedor_id)).first()
+        if fornecedor is None:
+            messages.error(request, "O fornecedor selecionado não está disponível para esta Chamada Pública.")
+            return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens)
 
         itens_digitados = []
         erros = []
         valor_total_adjudicacao = Decimal("0.00")
+        if len(cronograma_entrega) > 255:
+            erros.append("O cronograma geral de entrega deve ter até 255 caracteres.")
 
         for linha in linhas_itens:
             item_pregao = linha["item_pregao"]
@@ -10670,7 +10730,13 @@ def registrar_projeto_venda(request, pregao_id):
                 erros.append(f"A quantidade do item '{item_pregao.item.nome_item}' é inválida.")
                 continue
 
-            if quantidade <= 0:
+            if not quantidade.is_finite() or quantidade < 0:
+                erros.append(f"A quantidade do item '{item_pregao.item.nome_item}' é inválida.")
+                continue
+            if quantidade == 0:
+                continue
+            if len(marca_item) > 150:
+                erros.append(f"A marca do item '{item_pregao.item.nome_item}' deve ter até 150 caracteres.")
                 continue
 
             saldo_restante = linha["saldo_restante"]
@@ -10713,28 +10779,21 @@ def registrar_projeto_venda(request, pregao_id):
             ano=pregao.ano,
         )
 
-        if limite_fornecedor and (valor_ja_adjudicado_fornecedor + valor_total_adjudicacao) > limite_fornecedor:
+        saldo_disponivel = limite_fornecedor - valor_ja_adjudicado_fornecedor
+        if valor_total_adjudicacao > saldo_disponivel:
             erros.append(
-                f"O valor total adjudicado ultrapassa o limite anual do fornecedor. "
-                f"Limite: {fornecedor.get_limite_anual_chamada_publica_display()}."
+                "O valor total adjudicado ultrapassa o limite anual do fornecedor. "
+                f"Limite: {formatar_moeda_br(limite_fornecedor)}. "
+                f"Saldo disponível: {formatar_moeda_br(saldo_disponivel)}. "
+                f"Valor informado: {formatar_moeda_br(valor_total_adjudicacao)}. "
+                f"Excedente: {formatar_moeda_br(valor_total_adjudicacao - saldo_disponivel)}."
             )
 
         if erros:
             for erro in erros:
                 messages.error(request, erro)
 
-            return render(
-                request,
-                "documentos/registrar_projeto_venda.html",
-                {
-                    "pregao": pregao,
-                    "fornecedores": fornecedores,
-                    "linhas_itens": linhas_itens,
-                    "projeto": None,
-                    "modo_edicao": False,
-                    "dados_post": request.POST,
-                },
-            )
+            return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens)
 
         try:
             salvar_adjudicacao_unificada(
@@ -10755,18 +10814,7 @@ def registrar_projeto_venda(request, pregao_id):
                 "Não foi possível salvar a adjudicação. "
                 + _mensagem_erro_adjudicacao(erro),
             )
-            return render(
-                request,
-                "documentos/registrar_projeto_venda.html",
-                {
-                    "pregao": pregao,
-                    "fornecedores": fornecedores,
-                    "linhas_itens": linhas_itens,
-                    "projeto": None,
-                    "modo_edicao": False,
-                    "dados_post": request.POST,
-                },
-            )
+            return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens)
 
         messages.success(request, "Adjudicação registrada com sucesso.")
         return redirect(
@@ -10774,18 +10822,7 @@ def registrar_projeto_venda(request, pregao_id):
             f"?pregao={pregao.id}&aba=resultado"
         )
 
-    return render(
-        request,
-        "documentos/registrar_projeto_venda.html",
-        {
-            "pregao": pregao,
-            "fornecedores": fornecedores,
-            "linhas_itens": linhas_itens,
-            "projeto": None,
-            "modo_edicao": False,
-            "dados_post": {},
-        },
-    )
+    return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens)
 
 
 def editar_projeto_venda(request, projeto_id):
@@ -10817,22 +10854,22 @@ def editar_projeto_venda(request, projeto_id):
         cronograma_entrega = (request.POST.get("cronograma_entrega") or "").strip()
         observacoes = (request.POST.get("observacoes") or "").strip()
 
-        fornecedor = get_object_or_404(
-            Fornecedor,
-            id=fornecedor_id,
-            tipo_fornecedor_chamada__in=[
-                Fornecedor.TIPO_INDIVIDUAL,
-                Fornecedor.TIPO_GRUPO_FORMAL,
-            ],
-        )
+        if not fornecedor_id:
+            messages.error(request, "Selecione o fornecedor.")
+            return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=projeto)
 
-        if not pregao.fornecedores.filter(id=fornecedor.id).exists():
-            messages.error(request, "O fornecedor selecionado não está vinculado a esta Chamada Pública.")
-            return redirect("documentos:editar_projeto_venda", projeto_id=projeto.id)
+        fornecedor = None
+        if fornecedor_id.isascii() and fornecedor_id.isdigit() and len(fornecedor_id) <= 18:
+            fornecedor = fornecedores.filter(pk=int(fornecedor_id)).first()
+        if fornecedor is None:
+            messages.error(request, "O fornecedor selecionado não está disponível para esta Chamada Pública.")
+            return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=projeto)
 
         itens_digitados = []
         erros = []
         valor_total_adjudicacao = Decimal("0.00")
+        if len(cronograma_entrega) > 255:
+            erros.append("O cronograma geral de entrega deve ter até 255 caracteres.")
 
         for linha in linhas_itens:
             item_pregao = linha["item_pregao"]
@@ -10848,7 +10885,13 @@ def editar_projeto_venda(request, projeto_id):
                 erros.append(f"A quantidade do item '{item_pregao.item.nome_item}' é inválida.")
                 continue
 
-            if quantidade <= 0:
+            if not quantidade.is_finite() or quantidade < 0:
+                erros.append(f"A quantidade do item '{item_pregao.item.nome_item}' é inválida.")
+                continue
+            if quantidade == 0:
+                continue
+            if len(marca_item) > 150:
+                erros.append(f"A marca do item '{item_pregao.item.nome_item}' deve ter até 150 caracteres.")
                 continue
 
             saldo_restante = linha["saldo_restante"]
@@ -10892,28 +10935,21 @@ def editar_projeto_venda(request, projeto_id):
             projeto_excluir=projeto,
         )
 
-        if limite_fornecedor and (valor_ja_adjudicado_fornecedor + valor_total_adjudicacao) > limite_fornecedor:
+        saldo_disponivel = limite_fornecedor - valor_ja_adjudicado_fornecedor
+        if valor_total_adjudicacao > saldo_disponivel:
             erros.append(
-                f"O valor total adjudicado ultrapassa o limite anual do fornecedor. "
-                f"Limite: {fornecedor.get_limite_anual_chamada_publica_display()}."
+                "O valor total adjudicado ultrapassa o limite anual do fornecedor. "
+                f"Limite: {formatar_moeda_br(limite_fornecedor)}. "
+                f"Saldo disponível: {formatar_moeda_br(saldo_disponivel)}. "
+                f"Valor informado: {formatar_moeda_br(valor_total_adjudicacao)}. "
+                f"Excedente: {formatar_moeda_br(valor_total_adjudicacao - saldo_disponivel)}."
             )
 
         if erros:
             for erro in erros:
                 messages.error(request, erro)
 
-            return render(
-                request,
-                "documentos/registrar_projeto_venda.html",
-                {
-                    "pregao": pregao,
-                    "fornecedores": fornecedores,
-                    "linhas_itens": linhas_itens,
-                    "projeto": projeto,
-                    "modo_edicao": True,
-                    "dados_post": request.POST,
-                },
-            )
+            return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=projeto)
 
         try:
             salvar_adjudicacao_unificada(
@@ -10935,18 +10971,7 @@ def editar_projeto_venda(request, projeto_id):
                 "Não foi possível atualizar a adjudicação. "
                 + _mensagem_erro_adjudicacao(erro),
             )
-            return render(
-                request,
-                "documentos/registrar_projeto_venda.html",
-                {
-                    "pregao": pregao,
-                    "fornecedores": fornecedores,
-                    "linhas_itens": linhas_itens,
-                    "projeto": projeto,
-                    "modo_edicao": True,
-                    "dados_post": request.POST,
-                },
-            )
+            return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=projeto)
 
         messages.success(request, "Adjudicação atualizada com sucesso.")
         return redirect(
@@ -10954,18 +10979,7 @@ def editar_projeto_venda(request, projeto_id):
             f"?pregao={pregao.id}&aba=resultado"
         )
 
-    return render(
-        request,
-        "documentos/registrar_projeto_venda.html",
-        {
-            "pregao": pregao,
-            "fornecedores": fornecedores,
-            "linhas_itens": linhas_itens,
-            "projeto": projeto,
-            "modo_edicao": True,
-            "dados_post": {},
-        },
-    )
+    return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=projeto)
 
 
 def cancelar_projeto_venda(request, projeto_id):
