@@ -109,6 +109,10 @@
         <strong>Município:</strong> {{ escola.municipio.nome }}
     </p>
 
+    {% if somente_leitura %}
+    <div class="alert alert-warning">Pregão {{ pregao.get_status_display|lower }}: os quantitativos da escola estão disponíveis somente para consulta.</div>
+    {% endif %}
+
     {% if resumo_itens %}
     <form method="post">
         {% csrf_token %}
@@ -153,9 +157,13 @@
                         </td>
 
                         <td>
+                            {% if somente_leitura %}
+                                {{ resumo.quantidade_escola_atual|quantidade_br }}
+                            {% else %}
                             <input type="text" name="quantidade_{{ resumo.item.id }}" placeholder="0"
                                 inputmode="numeric"
                                 value="{{ resumo.quantidade_escola_atual|floatformat:"0"|unlocalize }}">
+                            {% endif %}
                         </td>
                     </tr>
                     {% endfor %}
@@ -165,9 +173,11 @@
 
         <br>
 
+        {% if not somente_leitura %}
         <button class="btn btn-success" type="submit">
             Salvar Quantitativos da Escola
         </button>
+        {% endif %}
     </form>
     {% else %}
     <div class="alert alert-error">

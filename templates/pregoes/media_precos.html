@@ -83,10 +83,12 @@
         <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
             <h2>Cadastro de Médias</h2>
 
+            {% if not somente_leitura %}
             <a class="btn btn-primary"
                href="{% url 'importacoes:media_precos' %}?pregao={{ pregao.id }}">
                 Importar de Planilha
             </a>
+            {% endif %}
         </div>
 
         <p>
@@ -94,10 +96,14 @@
             <strong>Situação:</strong> {{ pregao.get_status_display }}
         </p>
 
+        {% if somente_leitura %}
+        <div class="alert alert-warning">Pregão finalizado: as médias de preços, o percentual de alerta e a data da pesquisa estão disponíveis somente para consulta.</div>
+        {% else %}
         <div class="alert alert-success">
             O cadastro da média é opcional. Se um item ficar sem média cadastrada,
             o sistema continuará permitindo o fluxo do certame, mas na Chamada Pública somente produtos com média cadastrada aparecem para adjudicação.
         </div>
+        {% endif %}
 
         <form method="post">
             {% csrf_token %}
@@ -119,7 +125,7 @@
                         name="percentual_alerta_media"
                         value="{{ pregao.percentual_alerta_media|default:'50'|percentual_br }}"
                         placeholder="50,00"
-                        required
+                        {% if somente_leitura %}readonly{% else %}required{% endif %}
                     >
                     <div style="font-size:12px; color:#64748b; margin-top:4px;">
                         Este percentual será aplicado a todos os itens do certame.
@@ -132,7 +138,7 @@
                         type="date"
                         name="data_pesquisa_precos"
                         value="{% if pregao.data_pesquisa_precos %}{{ pregao.data_pesquisa_precos|date:'Y-m-d' }}{% endif %}"
-                        required
+                        {% if somente_leitura %}readonly{% else %}required{% endif %}
                     >
                     <div style="font-size:12px; color:#64748b; margin-top:4px;">
                         Data da pesquisa/orçamento estimado usada como referência nos contratos.
@@ -165,6 +171,7 @@
                                         name="media_preco_{{ item_pregao.id }}"
                                         value="{% if item_pregao.media_preco %}{{ item_pregao.media_preco|valor_br }}{% endif %}"
                                         placeholder="0,00"
+                                        {% if somente_leitura %}readonly{% endif %}
                                     >
                                 </td>
                             </tr>
@@ -179,11 +186,13 @@
                 </table>
             </div>
 
+            {% if not somente_leitura %}
             <div class="actions">
                 <button class="btn btn-success" type="submit">
                     Salvar Médias de Preços
                 </button>
             </div>
+            {% endif %}
         </form>
     </div>
 {% endif %}

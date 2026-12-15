@@ -88,8 +88,12 @@
     <h2>Itens do {{ pregao.get_tipo_certame_display }} {{ pregao.numero }}/{{ pregao.ano }}</h2>
 
     {% if somente_leitura %}
+    {% if pregao.status == "finalizado" %}
+    <div class="alert alert-warning">Pregão finalizado: os quantitativos estão disponíveis somente para consulta. Não é permitido alterá-los.</div>
+    {% else %}
     <div class="alert alert-warning">Pregão em andamento: os quantitativos estão bloqueados para edição. Administradores podem corrigir um produto cadastrado incorretamente usando <strong>Substituir Item</strong>, desde que não haja histórico de disputa ou outros vínculos impeditivos.</div>
     {% if not itens_substituiveis %}<p>Não há itens sem histórico de disputa disponíveis para substituição.</p>{% endif %}
+    {% endif %}
     {% else %}
     <p>Preencha apenas os itens que farão parte deste certame. Os itens em branco não serão gravados.</p>
     {% endif %}

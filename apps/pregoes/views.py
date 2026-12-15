@@ -813,7 +813,11 @@ def quantitativo_pregao(request):
         except (ValueError, TypeError):
             return HttpResponse("Certame ou item inválido.", status=400)
         return _substituir_item_certame(request, pregao_id, item_id)
-    filtro = Q(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA) | Q(status=Pregao.STATUS_NAO_INICIADO)
+    filtro = (
+        Q(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
+        | Q(status=Pregao.STATUS_NAO_INICIADO)
+        | Q(tipo_certame=Pregao.TIPO_PREGAO_PRESENCIAL, status=Pregao.STATUS_FINALIZADO)
+    )
     if pode_substituir:
         filtro |= Q(tipo_certame=Pregao.TIPO_PREGAO_PRESENCIAL, status=Pregao.STATUS_EM_ANDAMENTO)
     pregoes_lista = (
@@ -834,7 +838,11 @@ def quantitativo_pregao(request):
         consulta_pregao = Pregao.objects.select_for_update() if request.method == "POST" else Pregao.objects.all()
         pregao = get_object_or_404(consulta_pregao, id=pregao_id)
         somente_leitura = not _certame_permite_alterar_quantitativos(pregao)
-        if somente_leitura and (not pode_substituir or pregao.tipo_certame != Pregao.TIPO_PREGAO_PRESENCIAL or pregao.status != Pregao.STATUS_EM_ANDAMENTO):
+        pregao_finalizado = (
+            pregao.tipo_certame == Pregao.TIPO_PREGAO_PRESENCIAL
+            and pregao.status == Pregao.STATUS_FINALIZADO
+        )
+        if somente_leitura and not pregao_finalizado and (not pode_substituir or pregao.tipo_certame != Pregao.TIPO_PREGAO_PRESENCIAL or pregao.status != Pregao.STATUS_EM_ANDAMENTO):
             messages.error(request, "Este certame não está disponível para edição de quantitativos.")
             return redirect("pregoes:quantitativo_pregao")
 
@@ -958,6 +966,7 @@ def quantitativo_escola(request):
         Pregao.objects.filter(
             Q(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
             | Q(status=Pregao.STATUS_NAO_INICIADO)
+            | Q(tipo_certame=Pregao.TIPO_PREGAO_PRESENCIAL, status=Pregao.STATUS_FINALIZADO)
         )
         .prefetch_related("municipios")
         .distinct()
@@ -973,10 +982,12 @@ def quantitativo_escola(request):
     itens_pregao = []
     quantitativos_salvos = {}
     resumo_itens = []
+    somente_leitura = False
 
     if pregao_id:
         pregao = get_object_or_404(Pregao.objects.select_for_update() if request.method == "POST" else Pregao, id=pregao_id)
 
+        somente_leitura = not _certame_permite_alterar_quantitativos(pregao)
         municipios_ids = pregao.municipios.values_list("id", flat=True)
 
         escolas = (
@@ -1181,6 +1192,7 @@ def quantitativo_escola(request):
                     "itens_pregao": itens_pregao,
                     "quantitativos_salvos": quantidades_digitadas,
                     "resumo_itens": resumo_itens,
+                    "somente_leitura": somente_leitura,
                 },
             )
 
@@ -1272,6 +1284,7 @@ def quantitativo_escola(request):
             "itens_pregao": itens_pregao,
             "quantitativos_salvos": quantitativos_salvos,
             "resumo_itens": resumo_itens,
+            "somente_leitura": somente_leitura,
         },
     )
 
@@ -1653,6 +1666,7 @@ def media_precos(request):
                 status__in=[
                     Pregao.STATUS_NAO_INICIADO,
                     Pregao.STATUS_EM_ANDAMENTO,
+                    Pregao.STATUS_FINALIZADO,
                 ]
             )
         )
@@ -1664,18 +1678,15 @@ def media_precos(request):
     pregao_id = request.GET.get("pregao") or request.POST.get("pregao")
     pregao = None
     itens_pregao = []
+    somente_leitura = False
 
     if pregao_id:
         pregao = get_object_or_404(Pregao.objects.select_for_update() if request.method == "POST" else Pregao, id=pregao_id)
 
-        if not _certame_permite_alterar_media_precos(pregao):
-            messages.error(
-                request,
-                "Só é possível cadastrar médias de preços em Pregão Presencial não iniciado ou em andamento.",
-            )
-            return redirect("pregoes:media_precos")
-
-        garantir_itens_pregao_para_propostas(pregao)
+        somente_leitura = not _certame_permite_alterar_media_precos(pregao)
+        # Consulta de pregão finalizado não sincroniza nem altera itens históricos.
+        if not somente_leitura:
+            garantir_itens_pregao_para_propostas(pregao)
 
         # A tela de Média de Preços deve refletir exatamente o quantitativo
         # atual do certame. PregaoItem antigos podem ser preservados internamente
@@ -1807,6 +1818,7 @@ def media_precos(request):
             "pregoes": _certames_para_exibicao(pregoes_lista),
             "pregao": _certame_para_exibicao(pregao),
             "itens_pregao": itens_pregao,
+            "somente_leitura": somente_leitura,
         },
     )
 
