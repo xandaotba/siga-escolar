@@ -163,7 +163,7 @@
 
 <div class="print-header">
     <h1>Consolidado da Chamada Pública</h1>
-    <p>Adjudicado, contratado e saldo por fornecedor e item.</p>
+    <p>{% if restrito_escola %}Contratado por fornecedor e item da escola vinculada.{% else %}Adjudicado, contratado e saldo por fornecedor e item.{% endif %}</p>
 </div>
 
 <div class="actions no-print" style="margin-bottom: 16px;">
@@ -203,19 +203,24 @@
 </div>
 
 {% if chamada %}
+{% if restrito_escola %}<p>Escola: <strong>{{ escola_vinculada.nome_escola }}</strong>. A adjudicação é registrada por certame; não há saldo adjudicado individual por escola. São exibidos somente os contratos da escola.</p>{% endif %}
 <div class="resumo-relatorio">
+{% if not restrito_escola %}
     <div class="resumo-card">
         <div class="resumo-label">Valor adjudicado</div>
         <div class="resumo-value">{{ totais.adjudicado|moeda_br }}</div>
     </div>
+{% endif %}
     <div class="resumo-card">
         <div class="resumo-label">Valor contratado</div>
         <div class="resumo-value">{{ totais.contratado|moeda_br }}</div>
     </div>
+{% if not restrito_escola %}
     <div class="resumo-card">
         <div class="resumo-label">Saldo em valor</div>
         <div class="resumo-value">{{ totais.saldo|moeda_br }}</div>
     </div>
+{% endif %}
 </div>
 
 <div class="card">
@@ -228,12 +233,12 @@
                     <th>Fornecedor</th>
                     <th>Item</th>
                     <th>Unidade</th>
-                    <th>Qtd. Adjudicada</th>
-                    <th>Valor Adjudicado</th>
+                    {% if not restrito_escola %}<th>Qtd. Adjudicada</th>{% endif %}
+                    {% if not restrito_escola %}<th>Valor Adjudicado</th>{% endif %}
                     <th>Qtd. Contratada</th>
                     <th>Valor Contratado</th>
-                    <th>Saldo Qtd.</th>
-                    <th>Saldo Valor</th>
+                    {% if not restrito_escola %}<th>Saldo Qtd.</th>{% endif %}
+                    {% if not restrito_escola %}<th>Saldo Valor</th>{% endif %}
                 </tr>
             </thead>
             <tbody>
@@ -242,16 +247,16 @@
                     <td>{{ linha.fornecedor.razao_social }}</td>
                     <td><strong>{{ linha.item.nome_item }}</strong></td>
                     <td>{{ linha.unidade }}</td>
-                    <td>{{ linha.quantidade_adjudicada|quantidade_br }}</td>
-                    <td class="texto-direita">{{ linha.valor_adjudicado|moeda_br }}</td>
+                    {% if not restrito_escola %}<td>{{ linha.quantidade_adjudicada|quantidade_br }}</td>{% endif %}
+                    {% if not restrito_escola %}<td class="texto-direita">{{ linha.valor_adjudicado|moeda_br }}</td>{% endif %}
                     <td>{{ linha.quantidade_contratada|quantidade_br }}</td>
                     <td class="texto-direita">{{ linha.valor_contratado|moeda_br }}</td>
-                    <td><strong>{{ linha.saldo_quantidade|quantidade_br }}</strong></td>
-                    <td class="texto-direita"><strong>{{ linha.saldo_valor|moeda_br }}</strong></td>
+                    {% if not restrito_escola %}<td><strong>{{ linha.saldo_quantidade|quantidade_br }}</strong></td>{% endif %}
+                    {% if not restrito_escola %}<td class="texto-direita"><strong>{{ linha.saldo_valor|moeda_br }}</strong></td>{% endif %}
                 </tr>
                 {% empty %}
                 <tr>
-                    <td colspan="9">Nenhum resultado adjudicado encontrado para esta Chamada Pública.</td>
+                    <td colspan="{% if restrito_escola %}5{% else %}9{% endif %}">{% if restrito_escola %}Nenhum contrato encontrado para esta escola.{% else %}Nenhum resultado adjudicado encontrado para esta Chamada Pública.{% endif %}</td>
                 </tr>
                 {% endfor %}
             </tbody>

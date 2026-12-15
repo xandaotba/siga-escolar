@@ -98,6 +98,9 @@ class AquisicaoNotaFiscalForm(forms.ModelForm):
         if self.escola_vinculada:
             cleaned["escola"] = self.escola_vinculada
 
+        if self.escola_vinculada and not contrato:
+            self.add_error("contrato", "Selecione um contrato da escola vinculada.")
+
         if contrato:
             if pregao and contrato.pregao_id != pregao.id:
                 self.add_error("contrato", "O contrato selecionado não pertence ao certame informado.")

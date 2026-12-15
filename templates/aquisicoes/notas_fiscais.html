@@ -29,7 +29,8 @@
 <div class="page-actions">
     <a class="btn btn-primary" href="{% url 'aquisicoes:aquisicao_manual_nova' %}">➕ Adicionar manualmente</a>
     <a class="btn btn-secondary" href="{% url 'aquisicoes:upload_xml' %}">Upload XML da NF-e</a>
-    <a class="btn btn-secondary" href="{% url 'aquisicoes:colar_tabela' %}">Colar Tabela Copiada</a>
+    <a class="btn btn-secondary" href="{% url 'aquisicoes:chave_acesso' %}">Chave de Acesso</a>
+    {% if not restrito_escola %}<a class="btn btn-secondary" href="{% url 'aquisicoes:colar_tabela' %}">Colar Tabela Copiada</a>{% endif %}
 </div>
 
 <div class="resumo-grid">

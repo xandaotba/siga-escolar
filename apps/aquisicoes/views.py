@@ -62,7 +62,7 @@ def aquisicoes_permitidas(request):
         if not escola:
             return notas.none()
 
-        notas = notas.filter(escola=escola)
+        notas = notas.filter(escola=escola).filter(models.Q(contrato__isnull=True) | models.Q(contrato__escola=escola))
 
     return notas
 
@@ -789,7 +789,7 @@ def relatorio_saldo_aquisicoes(request):
     }
 
     for contrato in contratos:
-        valor_adquirido_contrato = AquisicaoNotaFiscal.objects.filter(
+        valor_adquirido_contrato = aquisicoes_permitidas(request).filter(
             contrato=contrato,
             status__in=status_notas_validas,
         ).aggregate(total=Sum("valor_total")).get("total") or Decimal("0")
@@ -800,6 +800,7 @@ def relatorio_saldo_aquisicoes(request):
 
         for contrato_item in itens_contrato:
             aquisicoes_item = AquisicaoNotaFiscalItem.objects.filter(
+                nota__in=aquisicoes_permitidas(request),
                 nota__contrato=contrato,
                 nota__status__in=status_notas_validas,
                 contrato_item=contrato_item,
@@ -1422,6 +1423,23 @@ def avisos_documentos_xml(contrato, dados_xml):
     return avisos
 
 
+def validar_destinatario_consulta_chave(request, contrato, dados_xml):
+    """A consulta por chave não deve revelar NF-e de outra unidade escolar."""
+    if not usuario_eh_consulta_escola(request):
+        return
+    escola = escola_vinculada_usuario(request)
+    if escola is None or contrato.escola_id != escola.pk:
+        raise ValueError("O contrato não pertence à sua escola.")
+    cnpj_escola = somente_digitos_aquisicao(escola.cnpj)
+    cnpj_destinatario = somente_digitos_aquisicao(
+        (dados_xml.get("destinatario") or {}).get("cnpj")
+    )
+    if len(cnpj_escola) != 14:
+        raise ValueError("O CNPJ da sua escola não está cadastrado corretamente. Solicite a correção ao administrador.")
+    if cnpj_destinatario != cnpj_escola:
+        raise ValueError("A NF-e consultada não possui o CNPJ da sua escola como destinatário.")
+
+
 def criar_token_xml_temporario(
     arquivo,
     contrato_id,
@@ -1573,6 +1591,12 @@ def confirmar_xml_revisado(
         dados_xml = extrair_dados_xml_nfe(
             ContentFile(conteudo)
         )
+        if (
+            dados_token.get("origem_revisao") == "chave_acesso"
+            or dados_token.get("metodo_entrada") == AquisicaoNotaFiscal.METODO_CHAVE_ACESSO
+            or redirect_name == "aquisicoes:chave_acesso"
+        ):
+            validar_destinatario_consulta_chave(request, contrato, dados_xml)
         dados_xml["observacoes"] = observacoes
 
         contrato_item_ids = request.POST.getlist(
@@ -1926,7 +1950,12 @@ def chave_acesso_nfe(request):
                 ),
             )
 
-        if AquisicaoNotaFiscal.objects.filter(
+        contrato = get_object_or_404(
+            contratos_permitidos(request),
+            id=contrato_id,
+        )
+
+        if not usuario_eh_consulta_escola(request) and AquisicaoNotaFiscal.objects.filter(
             chave_acesso=chave
         ).exists():
             return render(
@@ -1943,11 +1972,6 @@ def chave_acesso_nfe(request):
                 ),
             )
 
-        contrato = get_object_or_404(
-            contratos_permitidos(request),
-            id=contrato_id,
-        )
-
         try:
             resultado_consulta = consultar_xml_consultadanfe(chave)
             codigo_xml = resultado_consulta["codigo_xml"]
@@ -1963,10 +1987,16 @@ def chave_acesso_nfe(request):
                 if caractere.isdigit()
             )
 
-            if chave_xml and chave_xml != chave:
+            if (chave_xml or usuario_eh_consulta_escola(request)) and chave_xml != chave:
                 raise ValueError(
                     "A chave existente no XML retornado é diferente da chave consultada."
                 )
+
+            validar_destinatario_consulta_chave(request, contrato, dados_xml)
+            if usuario_eh_consulta_escola(request) and AquisicaoNotaFiscal.objects.filter(
+                chave_acesso=chave
+            ).exists():
+                raise ValueError("Já existe uma nota fiscal cadastrada com esta Chave de Acesso.")
 
             arquivo_token = ContentFile(
                 conteudo,

@@ -749,10 +749,12 @@
                             <span>Chave de Acesso</span>
                         </a>
 
+                        {% if request.user.is_superuser or request.user.perfil_acesso.perfil != "consulta_escola" %}
                         <a class="sidebar-link {% if namespace == 'aquisicoes' and url_name == 'colar_tabela' %}active{% endif %}" href="{% url 'aquisicoes:colar_tabela' %}">
                             <span class="sidebar-icon">📋</span>
                             <span>Colar Tabela Copiada</span>
                         </a>
+                        {% endif %}
 
                         <a class="sidebar-link {% if namespace == 'aquisicoes' and url_name == 'notas_fiscais' %}active{% endif %}" href="{% url 'aquisicoes:notas_fiscais' %}">
                             <span class="sidebar-icon">🧾</span>

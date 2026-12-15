@@ -20,7 +20,7 @@ class SegurancaAcessoTests(SimpleTestCase):
         return SimpleNamespace(
             is_authenticated=autenticado, is_active=ativo,
             is_staff=staff, is_superuser=superuser,
-            perfil_acesso=SimpleNamespace(perfil=perfil) if perfil else None,
+            perfil_acesso=SimpleNamespace(perfil=perfil, escola_id=1) if perfil else None,
         )
 
     def requisicao(self, url, user, metodo="GET"):
@@ -37,6 +37,7 @@ class SegurancaAcessoTests(SimpleTestCase):
             reverse("pregoes:quantitativo_escola"), reverse("usuarios:usuarios"),
             reverse("pregoes:gerar_link_proposta_digital"),
             reverse("pregoes:escolas_por_pregao", args=[1]),
+            reverse("aquisicoes:chave_acesso"),
         ]
         for rota in rotas:
             for metodo in ("GET", "POST", "DELETE"):

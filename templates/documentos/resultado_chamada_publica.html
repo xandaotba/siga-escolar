@@ -451,7 +451,8 @@
 </div>
 {% else %}
 <div class="card">
-    <p>Seu perfil não possui permissão para gerar os documentos desta Chamada Pública.</p>
+    <h2>Resultado da Chamada Pública</h2>
+    <a class="btn btn-secondary" href="{% url 'documentos:gerar_resultado_chamada_publica_pdf' pregao.id %}">Baixar Resultado em PDF</a>
 </div>
 {% endif %}
 
@@ -496,7 +497,7 @@
                     <th>Quantidade Reserva</th>
                     <th>Ordem de Classificação</th>
                     <th>Status</th>
-                    <th>Ação</th>
+                    {% if request.user.perfil_acesso.perfil != "consulta_escola" %}<th>Ação</th>{% endif %}
                 </tr>
             </thead>
 
@@ -555,6 +556,7 @@
                         {% endfor %}
                     </td>
 
+                    {% if request.user.perfil_acesso.perfil != "consulta_escola" %}
                     <td class="stack-cell">
                         {% for reserva in linha.reservas %}
                             <div style="white-space:nowrap;">
@@ -588,10 +590,11 @@
                             <div>-</div>
                         {% endfor %}
                     </td>
+                    {% endif %}
                 </tr>
                 {% empty %}
                 <tr>
-                    <td colspan="9">
+                    <td colspan="{% if request.user.perfil_acesso.perfil == 'consulta_escola' %}8{% else %}9{% endif %}">
                         Nenhum item encontrado para esta Chamada Pública.
                     </td>
                 </tr>

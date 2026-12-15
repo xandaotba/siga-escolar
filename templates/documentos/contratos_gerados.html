@@ -249,7 +249,7 @@
 
             <div class="form-group">
                 <label>Escola</label>
-                <select name="escola" id="id_escola_filtro">
+                <select name="escola" id="id_escola_filtro" {% if request.user.perfil_acesso.perfil == "consulta_escola" %}disabled{% endif %}>
                     <option value="">Todas</option>
                 
                     {% for escola in escolas %}
@@ -495,6 +495,7 @@
         }
 
         function carregarEscolas(pregaoId) {
+            if (campoEscola.disabled) return;
             if (!pregaoId) {
                 limparSelect(campoEscola, "Todas");
                 return;

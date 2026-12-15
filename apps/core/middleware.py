@@ -37,8 +37,8 @@ def usuario_pode_acessar_caminho(user, request):
 
     Consulta/Escola:
     - dashboard;
-    - documentos, contratos e relatórios apenas em modo consulta/download;
-    - não pode enviar POST para criar/alterar/excluir dados.
+    - documentos, contratos e relatórios autorizados em modo consulta/download;
+    - aquisições da escola: GET e POST nas rotas explicitamente permitidas.
     """
 
     if not user.is_authenticated or not user.is_active:
@@ -100,41 +100,18 @@ def usuario_pode_acessar_caminho(user, request):
         return any(caminho.startswith(item) for item in caminhos_permitidos)
 
     if perfil == "consulta_escola":
-        if metodo not in ["GET", "HEAD", "OPTIONS"]:
+        # Sem escola vinculada, não liberar dados operacionais.
+        if not getattr(getattr(user, "perfil_acesso", None), "escola_id", None):
             return False
-
-        caminhos_permitidos = [
-            "/documentos/pregoes-finalizados/",
-            "/documentos/contratos-gerados/",
-            "/documentos/contratos/",
-            "/pregoes/relatorio-distribuicao/",
-        ]
-
-        caminhos_bloqueados = [
-            "/documentos/realinhamento-precos/",
-            "/documentos/realinhamentos/",
-            "/documentos/troca-marca/",
-            "/documentos/contratos-lote/",
-            "/documentos/ajax/",
-            "/usuarios/",
-            "/cadastros/",
-            "/execucao/",
-        ]
-
-        if any(caminho.startswith(item) for item in caminhos_bloqueados):
+        try:
+            nome = resolve(request.path_info, urlconf=getattr(request, "urlconf", None)).view_name
+        except Resolver404:
             return False
-
-        trechos_bloqueados_contratos = [
-            "/distrato/",
-            "/cancelar/",
-        ]
-
-        if caminho.startswith("/documentos/contratos/") and any(
-            trecho in caminho for trecho in trechos_bloqueados_contratos
-        ):
-            return False
-
-        return any(caminho.startswith(item) for item in caminhos_permitidos)
+        if nome in ROTAS_ESCOLA_LEITURA:
+            return metodo in ("GET", "HEAD", "OPTIONS")
+        if nome in ROTAS_ESCOLA_AQUISICAO:
+            return metodo in ("GET", "HEAD", "OPTIONS", "POST")
+        return False
 
     return False
 
@@ -154,6 +131,61 @@ ROTAS_PUBLICAS = frozenset({
     "pregoes:finalizar_proposta_digital",
 })
 
+
+# Permissões explícitas; as views também restringem cada objeto à escola/município.
+ROTAS_ESCOLA_LEITURA = frozenset({
+    "aquisicoes:ajax_contratos_por_certame_escola_fornecedor",
+    "aquisicoes:ajax_escolas_por_certame",
+    "aquisicoes:ajax_fornecedores_por_certame_escola",
+    "aquisicoes:ajax_itens_contrato",
+    "aquisicoes:nota_fiscal_detalhe",
+    "aquisicoes:notas_fiscais",
+    "aquisicoes:relatorio_saldo_aquisicoes",
+    "documentos:contratos_gerados",
+    "documentos:documentos_escolas_por_pregao",
+    "documentos:documentos_fornecedores_por_pregao",
+    "documentos:fornecedores_vencedores",
+    "documentos:fornecedores_vencedores_word",
+    "documentos:gerar_contrato_pdf",
+    "documentos:gerar_contrato_word",
+    "documentos:gerar_resultado_chamada_publica_pdf",
+    "documentos:gerar_termo_rescisao_pdf",
+    "documentos:gerar_termo_rescisao_word",
+    "documentos:planilha_lances",
+    "documentos:pregoes_finalizados",
+    "documentos:relatorios_calendario_certames",
+    "documentos:relatorios_consolidado_chamada_publica",
+    "documentos:relatorios_contratos_por_escola",
+    "documentos:relatorios_contratos_por_fornecedor",
+    "documentos:relatorios_distratos",
+    "documentos:relatorios_escolas_contratos_por_certame",
+    "documentos:relatorios_escolas_por_certame",
+    "documentos:relatorios_fornecedores_contratos_por_certame",
+    "documentos:relatorios_itens_sem_contrato",
+    "documentos:relatorios_media_precos_certame",
+    "documentos:relatorios_quantitativo_certame",
+    "documentos:relatorios_quantitativo_escola",
+    "documentos:relatorios_realinhamentos",
+    "documentos:relatorios_resumo_financeiro_certame",
+    "documentos:relatorios_resumo_financeiro_escola",
+    "documentos:relatorios_saldo_certame",
+    "documentos:relatorios_saldo_escola",
+    "documentos:resultado_chamada_publica",
+    "documentos:resultado_final",
+    "documentos:resultado_final_word",
+    "documentos:visualizar_contrato",
+    "documentos:visualizar_projeto_venda",
+    "pregoes:relatorio_distribuicao",
+})
+ROTAS_ESCOLA_AQUISICAO = frozenset({
+    "aquisicoes:aquisicao_manual_nova",
+    "aquisicoes:chave_acesso",
+    "aquisicoes:nota_fiscal_cancelar",
+    "aquisicoes:nota_fiscal_confirmar",
+    "aquisicoes:nota_fiscal_editar",
+    "aquisicoes:nota_fiscal_nova",
+    "aquisicoes:upload_xml",
+})
 
 class LoginRequiredMiddleware:
     """Exige autenticação e autorização por padrão, inclusive em POST e AJAX."""
@@ -184,8 +216,11 @@ class LoginRequiredMiddleware:
             # Deixa Django tratar URLs inexistentes (404/APPEND_SLASH).
             resposta = self.get_response(request)
         elif not usuario_pode_acessar_caminho(user, request):
-            messages.error(request, "Você não tem permissão para acessar esta área do sistema.")
-            resposta = redirect("dashboard")
+            if "/ajax/" in request.path_info or request.headers.get("X-Requested-With") == "XMLHttpRequest":
+                resposta = HttpResponseForbidden("Acesso não autorizado.")
+            else:
+                messages.error(request, "Você não tem permissão para acessar esta área do sistema.")
+                resposta = redirect("dashboard")
         else:
             resposta = self.get_response(request)
 

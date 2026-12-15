@@ -1406,14 +1406,16 @@ def relatorio_distribuicao(request):
                 total_distribuido = Decimal("0")
 
             # Para Consulta/Escola, exibe somente a linha da escola vinculada.
-            # O total/status do item continua considerando a distribuição geral do pregão,
-            # mas a lista detalhada não mostra outras escolas.
+            # Totais e detalhes da escola vinculada.
             if consulta_escola and escola_consulta:
                 distribuicoes = distribuicoes_todas.filter(escola=escola_consulta)
 
                 # Se a escola não possui este item, não mostra o item no relatório dela.
                 if not distribuicoes.exists():
                     continue
+                # Não expor o total geral nem o saldo de outras escolas.
+                total_distribuido = distribuicoes.aggregate(total=Sum("quantidade")).get("total") or Decimal("0")
+                total_pregao = total_distribuido
             else:
                 distribuicoes = distribuicoes_todas
 
@@ -1452,7 +1454,7 @@ def relatorio_distribuicao(request):
 
     return render(
         request,
-        "pregoes/relatorio_distribuicao.html",
+        "pregoes/relatorio_distribuicao_escola.html" if consulta_escola else "pregoes/relatorio_distribuicao.html",
         {
             "pregoes": _certames_para_exibicao(pregoes_lista),
             "pregao": _certame_para_exibicao(pregao),

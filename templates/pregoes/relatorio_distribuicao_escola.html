@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% load pregoes_extras %}
+{% block title %}Relatório de Distribuição | SIGA Escolar{% endblock %}
+{% block page_title %}Relatório de Distribuição{% endblock %}
+{% block page_subtitle %}Quantitativos distribuídos para a sua escola{% endblock %}
+{% block content %}
+<style>@media print { .sidebar, .topbar, .no-print, .footer-space {display:none!important} .main {width:100%!important;margin:0!important} }</style>
+{% if messages %}{% for message in messages %}<div class="alert alert-error">{{ message }}</div>{% endfor %}{% endif %}
+<div class="card no-print">
+    <h2>Selecionar Certame</h2>
+    <form method="get">
+        <div class="form-group"><label for="id_pregao">Certame</label>
+        <select id="id_pregao" name="pregao" required><option value="">Selecione</option>
+        {% for p in pregoes %}<option value="{{ p.id }}" {% if pregao.id == p.id %}selected{% endif %}>{{ p.get_tipo_certame_display }} {{ p.numero }}/{{ p.ano }} — {{ p.get_status_display }}</option>{% endfor %}
+        </select></div>
+        <button type="submit" class="btn btn-primary">Carregar Relatório</button>
+        <a class="btn btn-secondary" href="{% url 'pregoes:relatorio_distribuicao' %}">Limpar</a>
+    </form>
+</div>
+{% if pregao %}
+<div class="card">
+    <h2>{{ pregao.get_tipo_certame_display }} {{ pregao.numero }}/{{ pregao.ano }}</h2>
+    <p><strong>Escola:</strong> {{ escola_consulta.nome_escola }}</p>
+    <p>Quantidades distribuídas para esta unidade escolar. Os totais e saldos gerais do certame não são exibidos neste perfil.</p>
+    <p><strong>Total de itens:</strong> {{ total_itens }}</p>
+    <button class="btn btn-secondary no-print" type="button" onclick="window.print()">Imprimir / Salvar em PDF</button>
+    <div class="table-wrapper"><table><thead><tr><th>Item</th><th>Unidade</th><th>Quantidade da escola</th></tr></thead><tbody>
+        {% for linha in relatorio %}<tr><td>{{ linha.item.nome_item }}</td><td>{{ linha.item.get_unidade_medida_display }}</td><td>{{ linha.total_distribuido|quantidade_br }}</td></tr>{% empty %}<tr><td colspan="3">Nenhum item encontrado.</td></tr>{% endfor %}
+    </tbody></table></div>
+</div>
+{% endif %}
+{% endblock %}

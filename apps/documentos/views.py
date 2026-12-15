@@ -6,6 +6,7 @@ from collections import defaultdict
 from copy import deepcopy
 
 from django.contrib import messages
+from django.contrib.auth.decorators import login_required
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.db.models import Sum, Max, Count
@@ -47,7 +48,7 @@ from io import BytesIO
 from pathlib import Path
 
 from django.conf import settings
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, JsonResponse, Http404, HttpResponseForbidden
 from docx import Document
 from docx.text.paragraph import Paragraph
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -128,6 +129,15 @@ def aplicar_restricao_escola_pregoes(request, queryset):
     ).distinct()
 
 
+def chamadas_permitidas_resultado(request, queryset):
+    if not usuario_eh_consulta_escola(request):
+        return queryset
+    escola = escola_vinculada_usuario(request)
+    if not escola or not escola.municipio_id:
+        return queryset.none()
+    return queryset.filter(municipios__id=escola.municipio_id).distinct()
+
+
 def usuario_pode_acessar_contrato(request, contrato):
     if not usuario_eh_consulta_escola(request):
         return True
@@ -184,6 +194,7 @@ def usuario_pode_acessar_pregao_documentos(request, pregao):
     return True
 
 
+@login_required
 def pregoes_finalizados(request):
     pregoes = (
         Pregao.objects.filter(
@@ -219,6 +230,7 @@ def selecionar_lances_para_planilha(lances):
 
     return lances[:7] + lances[-3:]
 
+@login_required
 def planilha_lances(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -368,6 +380,7 @@ def planilha_lances(request, pregao_id):
         },
     )
 
+@login_required
 def fornecedores_vencedores(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -851,6 +864,7 @@ def montar_contratos_lote_por_selecao(pregao, post_data, escola_id=None, fornece
     return contratos_lote
 
 
+@login_required
 def contratos_lote(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -1033,6 +1047,7 @@ def filtrar_contratos_para_download_lote(request):
     return contratos
 
 
+@login_required
 def baixar_contratos_lote(request, formato):
     formato = (formato or "").lower()
 
@@ -1183,6 +1198,7 @@ def formatar_numero_br(valor):
     return texto
 
 
+@login_required
 def resultado_final(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -1513,6 +1529,7 @@ def _dados_fornecedores_vencedores_word(pregao):
     return relatorio
 
 
+@login_required
 def fornecedores_vencedores_word(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -1798,6 +1815,7 @@ def _dados_resultado_final_word(pregao):
     return relatorio, valor_total_pregao
 
 
+@login_required
 def resultado_final_word(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -2593,6 +2611,7 @@ def _ata_sessao_obter_pregao_finalizado(pregao_id):
     )
 
 
+@login_required
 def gerar_ata_sessao_credenciamento_word(
     request,
     pregao_id,
@@ -2630,6 +2649,7 @@ def gerar_ata_sessao_credenciamento_word(
         return redirect("documentos:pregoes_finalizados")
 
 
+@login_required
 def gerar_ata_sessao_credenciamento_pdf(
     request,
     pregao_id,
@@ -2667,6 +2687,7 @@ def gerar_ata_sessao_credenciamento_pdf(
         return redirect("documentos:pregoes_finalizados")
 
 
+@login_required
 def gerar_ata_sessao_adjudicacao_word(
     request,
     pregao_id,
@@ -2704,6 +2725,7 @@ def gerar_ata_sessao_adjudicacao_word(
         return redirect("documentos:pregoes_finalizados")
 
 
+@login_required
 def gerar_ata_sessao_adjudicacao_pdf(
     request,
     pregao_id,
@@ -2741,6 +2763,7 @@ def gerar_ata_sessao_adjudicacao_pdf(
         return redirect("documentos:pregoes_finalizados")
 
 
+@login_required
 def gerar_ata_sessao_lances_classificacao_word(
     request,
     pregao_id,
@@ -2780,6 +2803,7 @@ def gerar_ata_sessao_lances_classificacao_word(
         return redirect("documentos:pregoes_finalizados")
 
 
+@login_required
 def gerar_ata_sessao_lances_classificacao_pdf(
     request,
     pregao_id,
@@ -3153,6 +3177,7 @@ def nome_arquivo_ata_registro_precos(pregao, extensao):
     return f"Ata_Registro_de_Precos_Pregao_{numero}_{pregao.ano}.{extensao}"
 
 
+@login_required
 def gerar_ata_registro_precos_word(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -3191,6 +3216,7 @@ def gerar_ata_registro_precos_word(request, pregao_id):
     return response
 
 
+@login_required
 def gerar_ata_registro_precos_pdf(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -3848,6 +3874,7 @@ def _extrato_nome_base(pregao):
     return f"Extrato_Contrato_Pregao_{pregao.numero}_{pregao.ano}"
 
 
+@login_required
 def gerar_extrato_contrato_word(request, pregao_id, municipio_id=None):
     pregao = get_object_or_404(
         Pregao,
@@ -3877,6 +3904,7 @@ def gerar_extrato_contrato_word(request, pregao_id, municipio_id=None):
         return redirect("documentos:pregoes_finalizados")
 
 
+@login_required
 def gerar_extrato_contrato_pdf(request, pregao_id, municipio_id=None):
     pregao = get_object_or_404(
         Pregao,
@@ -3981,6 +4009,7 @@ def _despacho_homologacao_pregao_nome_base(pregao):
     )
 
 
+@login_required
 def gerar_despacho_homologacao_pregao_word(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -4010,6 +4039,7 @@ def gerar_despacho_homologacao_pregao_word(request, pregao_id):
         return redirect("documentos:pregoes_finalizados")
 
 
+@login_required
 def gerar_despacho_homologacao_pregao_pdf(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -4485,6 +4515,7 @@ def _homologacao_nome_base(pregao):
     )
 
 
+@login_required
 def gerar_extrato_homologacao_word(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -4514,6 +4545,7 @@ def gerar_extrato_homologacao_word(request, pregao_id):
         return redirect("documentos:pregoes_finalizados")
 
 
+@login_required
 def gerar_extrato_homologacao_pdf(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -4774,6 +4806,7 @@ def obter_pregoes_para_geracao_contratos():
     )
 
 
+@login_required
 def contratos_pregao_selecao(request):
     """
     Tela de entrada da geração de contratos do Pregão Presencial.
@@ -4818,6 +4851,7 @@ def contratos_pregao_selecao(request):
     )
 
 
+@login_required
 def contratos_pregao(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -5031,6 +5065,7 @@ def contratos_pregao(request, pregao_id):
         },
     )
 
+@login_required
 def previa_contrato(request, pregao_id, escola_id, fornecedor_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
     escola = get_object_or_404(Escola, id=escola_id)
@@ -5273,6 +5308,7 @@ def gerar_numero_contrato_por_escola_ano(escola, ano):
 
     return proximo_sequencial, ano, numero_contrato
 
+@login_required
 def registrar_contrato(request, pregao_id, escola_id, fornecedor_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
     escola = get_object_or_404(Escola, id=escola_id)
@@ -5788,6 +5824,7 @@ def inserir_tabela_itens_no_documento(documento, placeholder, itens):
     # Insere a tabela logo depois do parágrafo onde estava o placeholder.
     paragrafo._p.addnext(tabela._tbl)
 
+@login_required
 def visualizar_contrato(request, contrato_id):
     contrato = get_object_or_404(
         ContratoGerado.objects.select_related(
@@ -6160,6 +6197,7 @@ def montar_documento_rescisao_total_word(contrato):
     return documento
 
 
+@login_required
 def gerar_termo_rescisao_word(request, contrato_id):
     contrato = get_object_or_404(
         ContratoGerado.objects.select_related(
@@ -6204,6 +6242,7 @@ def gerar_termo_rescisao_word(request, contrato_id):
     return response
 
 
+@login_required
 def gerar_termo_rescisao_pdf(request, contrato_id):
     contrato = get_object_or_404(
         ContratoGerado.objects.select_related(
@@ -6714,6 +6753,7 @@ def montar_contratos_chamada_publica_possiveis(pregao):
     }
 
 
+@login_required
 def contratos_chamada_publica(request):
     if usuario_eh_consulta_escola(request):
         messages.error(request, "Seu perfil permite apenas consultar contratos e documentos. A geração de contratos da Chamada Pública não está disponível para usuários Consulta/Escola.")
@@ -6744,6 +6784,7 @@ def contratos_chamada_publica(request):
     )
 
 
+@login_required
 def contratos_chamada_publica_pregao(request, pregao_id):
     if usuario_eh_consulta_escola(request):
         messages.error(request, "Seu perfil permite apenas consultar contratos e documentos. A geração de contratos da Chamada Pública não está disponível para usuários Consulta/Escola.")
@@ -7145,6 +7186,7 @@ def montar_documento_contrato_word(contrato):
 
     return documento
 
+@login_required
 def gerar_contrato_word(request, contrato_id):
     contrato = get_object_or_404(
         ContratoGerado.objects.select_related(
@@ -7197,6 +7239,7 @@ def gerar_contrato_word(request, contrato_id):
 
     return response
 
+@login_required
 def gerar_contrato_pdf(request, contrato_id):
     contrato = get_object_or_404(
         ContratoGerado.objects.select_related(
@@ -7307,6 +7350,7 @@ def gerar_contrato_pdf(request, contrato_id):
 
     return response
 
+@login_required
 def contratos_gerados(request):
     contratos = (
         ContratoGerado.objects.select_related(
@@ -7361,7 +7405,8 @@ def contratos_gerados(request):
             escolas = Escola.objects.filter(id=escola_usuario.id).select_related("municipio")
             fornecedores = (
                 Fornecedor.objects.filter(
-                    contratos_gerados__escola=escola_usuario,
+                    contratos_gerados__in=aplicar_restricao_escola_contratos(
+                        request, ContratoGerado.objects.filter(pregao_id=pregao_id) if pregao_id else ContratoGerado.objects.all()),
                 )
                 .distinct()
                 .order_by("razao_social")
@@ -7415,7 +7460,7 @@ def contratos_gerados(request):
             "valor_total": valor_total,
             "filtros": {
                 "pregao": pregao_id,
-                "escola": escola_vinculada_usuario(request).id if usuario_eh_consulta_escola(request) and escola_vinculada_usuario(request) else escola_id,
+                "escola": str(escola_vinculada_usuario(request).id) if usuario_eh_consulta_escola(request) and escola_vinculada_usuario(request) else escola_id,
                 "fornecedor": fornecedor_id,
                 "status": status,
                 "data_inicio": data_inicio,
@@ -7424,6 +7469,7 @@ def contratos_gerados(request):
         },
     )
 
+@login_required
 def cancelar_contrato(request, contrato_id):
     contrato = get_object_or_404(
         ContratoGerado.objects.select_related(
@@ -7461,6 +7507,7 @@ def cancelar_contrato(request, contrato_id):
     return redirect("documentos:contratos_gerados")
 
 
+@login_required
 def registrar_distrato_contrato(request, contrato_id):
     contrato = get_object_or_404(
         ContratoGerado.objects.select_related(
@@ -7841,6 +7888,7 @@ def obter_marca_atual_contrato_item(contrato_item):
 
     return contrato_item.marca or ""
 
+@login_required
 def realinhamento_precos(request):
     contratos_base = (
         ContratoGerado.objects.filter(
@@ -8306,6 +8354,7 @@ def montar_documento_termo_aditivo_word(realinhamento):
     return documento
 
 
+@login_required
 def gerar_termo_aditivo_word(request, realinhamento_id):
     realinhamento = get_object_or_404(
         RealinhamentoPreco.objects.select_related(
@@ -8348,6 +8397,7 @@ def gerar_termo_aditivo_word(request, realinhamento_id):
     return response
 
 
+@login_required
 def gerar_termo_aditivo_pdf(request, realinhamento_id):
     realinhamento = get_object_or_404(
         RealinhamentoPreco.objects.select_related(
@@ -8449,6 +8499,7 @@ def gerar_termo_aditivo_pdf(request, realinhamento_id):
     return response
 
 
+@login_required
 def troca_marca(request):
     contratos_base = (
         ContratoGerado.objects.filter(
@@ -8681,6 +8732,7 @@ def troca_marca(request):
     )
 
 
+@login_required
 def registrar_termo_aditivo_marca(request, troca_id):
     troca = get_object_or_404(
         TrocaMarca.objects.select_related(
@@ -8948,6 +9000,7 @@ def montar_documento_termo_aditivo_marca_word(troca):
     return documento
 
 
+@login_required
 def gerar_termo_aditivo_marca_word(request, troca_id):
     troca = get_object_or_404(
         TrocaMarca.objects.select_related(
@@ -8990,6 +9043,7 @@ def gerar_termo_aditivo_marca_word(request, troca_id):
     return response
 
 
+@login_required
 def gerar_termo_aditivo_marca_pdf(request, troca_id):
     troca = get_object_or_404(
         TrocaMarca.objects.select_related(
@@ -9091,6 +9145,7 @@ def gerar_termo_aditivo_marca_pdf(request, troca_id):
     return response
 
 
+@login_required
 def documentos_escolas_por_pregao(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -9104,6 +9159,10 @@ def documentos_escolas_por_pregao(request, pregao_id):
         .select_related("municipio")
         .order_by("nome_escola")
     )
+
+    if usuario_eh_consulta_escola(request):
+        contratos = aplicar_restricao_escola_contratos(request, ContratoGerado.objects.filter(pregao=pregao))
+        escolas = Escola.objects.filter(contratos_gerados__in=contratos).distinct().order_by("nome_escola")
 
     dados = []
 
@@ -9120,6 +9179,7 @@ def documentos_escolas_por_pregao(request, pregao_id):
     return JsonResponse({"escolas": dados})
 
 
+@login_required
 def documentos_fornecedores_por_pregao(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -9127,6 +9187,10 @@ def documentos_fornecedores_por_pregao(request, pregao_id):
         pregao.fornecedores.filter(ativo=True)
         .order_by("razao_social")
     )
+
+    if usuario_eh_consulta_escola(request):
+        contratos = aplicar_restricao_escola_contratos(request, ContratoGerado.objects.filter(pregao=pregao))
+        fornecedores = Fornecedor.objects.filter(contratos_gerados__in=contratos).distinct().order_by("razao_social")
 
     dados = []
 
@@ -9143,6 +9207,7 @@ def documentos_fornecedores_por_pregao(request, pregao_id):
 
 
 
+@login_required
 def documentos_contratos_por_filtros(request):
     """
     Retorna contratos ativos/parcialmente distratados conforme os filtros
@@ -9213,6 +9278,7 @@ def documentos_contratos_por_filtros(request):
 
     return JsonResponse({"contratos": dados})
 
+@login_required
 def registrar_termo_aditivo(request, realinhamento_id):
     realinhamento = get_object_or_404(
         RealinhamentoPreco.objects.select_related(
@@ -9577,6 +9643,7 @@ def resposta_download_pdf(documento, nome_base):
     return response
 
 
+@login_required
 def gerar_documento_realinhamento(request, realinhamento_id, tipo_documento, formato):
     formato = (formato or "").lower(); tipo_documento = (tipo_documento or "").lower()
     if tipo_documento not in DOCUMENTOS_REALINHAMENTO:
@@ -10216,6 +10283,7 @@ def renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, pro
     )
 
 
+@login_required
 def projetos_venda(request):
     """
     Tela principal da adjudicação da Chamada Pública.
@@ -10678,6 +10746,7 @@ def salvar_adjudicacao_unificada(
         return projeto
 
 
+@login_required
 def registrar_projeto_venda(request, pregao_id):
     if usuario_eh_consulta_escola(request):
         messages.error(request, "Seu perfil permite apenas consultar informações. Esta ação não está disponível para usuários Consulta/Escola.")
@@ -10825,6 +10894,7 @@ def registrar_projeto_venda(request, pregao_id):
     return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens)
 
 
+@login_required
 def editar_projeto_venda(request, projeto_id):
     if usuario_eh_consulta_escola(request):
         messages.error(request, "Seu perfil permite apenas consultar informações. Esta ação não está disponível para usuários Consulta/Escola.")
@@ -10982,6 +11052,7 @@ def editar_projeto_venda(request, projeto_id):
     return renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=projeto)
 
 
+@login_required
 def cancelar_projeto_venda(request, projeto_id):
     if usuario_eh_consulta_escola(request):
         messages.error(
@@ -11017,6 +11088,7 @@ def cancelar_projeto_venda(request, projeto_id):
     )
 
 
+@login_required
 def visualizar_projeto_venda(request, projeto_id):
     """
     Visualização somente leitura de uma adjudicação da Chamada Pública.
@@ -11028,7 +11100,12 @@ def visualizar_projeto_venda(request, projeto_id):
 
     pregao = projeto.pregao
 
-    if not usuario_pode_acessar_pregao_documentos(request, pregao):
+    if usuario_eh_consulta_escola(request):
+        if (projeto.status != ProjetoVenda.STATUS_REGISTRADO or not chamadas_permitidas_resultado(
+            request, Pregao.objects.filter(pk=pregao.pk, tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
+        ).exists()):
+            raise Http404("Adjudicação não encontrada.")
+    elif not usuario_pode_acessar_pregao_documentos(request, pregao):
         return redirect("documentos:resultado_chamada_publica")
 
     itens_projeto = list(
@@ -11048,6 +11125,8 @@ def visualizar_projeto_venda(request, projeto_id):
 
     for item_projeto in itens_projeto:
         resultado = resultados_por_item_projeto.get(item_projeto.id)
+        if usuario_eh_consulta_escola(request) and (not resultado or resultado.status != ResultadoChamadaPublicaItem.STATUS_REGISTRADO):
+            continue
 
         total_adjudicado_item = (
             ResultadoChamadaPublicaItem.objects.filter(
@@ -11110,6 +11189,7 @@ def visualizar_projeto_venda(request, projeto_id):
 
 
 
+@login_required
 def adjudicacao_chamada_publica(request):
     """
     Mantido apenas por compatibilidade com o menu/rotas anteriores.
@@ -11277,6 +11357,7 @@ def sincronizar_status_cadastro_reserva_pos_contrato(cadastro):
         cadastro.save(update_fields=["status", "atualizado_em"])
 
 
+@login_required
 def adjudicar_cadastro_reserva_chamada_publica(
     request,
     distrato_item_id,
@@ -11619,6 +11700,7 @@ def adjudicar_cadastro_reserva_chamada_publica(
 
 
 
+@login_required
 def desistir_cadastro_reserva_chamada_publica(request, cadastro_id):
     """
     Marca o próximo fornecedor elegível como Desistente e libera
@@ -11748,6 +11830,7 @@ def desistir_cadastro_reserva_chamada_publica(request, cadastro_id):
 
 
 
+@login_required
 def editar_cadastro_reserva_chamada_publica(request, pregao_item_id):
     """
     Cadastra ou edita o fornecedor/quantidade do cadastro reserva de um item.
@@ -11969,6 +12052,7 @@ def editar_cadastro_reserva_chamada_publica(request, pregao_item_id):
     )
 
 
+@login_required
 def cancelar_cadastro_reserva_chamada_publica(request, pregao_item_id):
     """
     Cancela logicamente o cadastro reserva, preservando todo o histórico.
@@ -12061,6 +12145,7 @@ def _status_cadastro_reserva_exibicao(cadastro):
     return cadastro.get_status_display(), "secondary"
 
 
+@login_required
 def cadastrar_fornecedores_reserva_chamada_publica(request, pregao_id):
     """
     Página exclusiva para cadastro/edição em lote dos fornecedores
@@ -12194,6 +12279,7 @@ def cadastrar_fornecedores_reserva_chamada_publica(request, pregao_id):
 
 
 
+@login_required
 def salvar_cadastros_reserva_lote(request, pregao_id):
     """
     Salva vários fornecedores reserva para vários itens em uma única operação.
@@ -12619,6 +12705,7 @@ def salvar_cadastros_reserva_lote(request, pregao_id):
 
 
 
+@login_required
 def resultado_chamada_publica(request):
     """
     Central da Chamada Pública organizada em abas:
@@ -12632,7 +12719,7 @@ def resultado_chamada_publica(request):
         .order_by("-ano", "-numero")
     )
 
-    chamadas_queryset = aplicar_restricao_escola_pregoes(
+    chamadas_queryset = chamadas_permitidas_resultado(
         request,
         chamadas_queryset,
     )
@@ -12652,6 +12739,10 @@ def resultado_chamada_publica(request):
         "nova_adjudicacao",
     }
 
+    restrito_escola = usuario_eh_consulta_escola(request)
+    if restrito_escola and aba == "nova_adjudicacao":
+        return HttpResponseForbidden("Acesso não autorizado.")
+
     if aba not in abas_validas:
         aba = "resultado"
 
@@ -12664,7 +12755,7 @@ def resultado_chamada_publica(request):
     linhas_itens = []
 
     if pregao_id:
-        pregao_queryset = aplicar_restricao_escola_pregoes(
+        pregao_queryset = chamadas_permitidas_resultado(
             request,
             Pregao.objects.filter(
                 tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA
@@ -12683,6 +12774,9 @@ def resultado_chamada_publica(request):
             .prefetch_related("itens", "resultados")
             .order_by("-criado_em")
         )
+
+        if restrito_escola:
+            projetos = projetos.filter(status=ProjetoVenda.STATUS_REGISTRADO)
 
         resultados_ativos = list(
             ResultadoChamadaPublicaItem.objects.filter(
@@ -12758,14 +12852,14 @@ def resultado_chamada_publica(request):
                 item_pregao
             )
             for item_pregao in itens_pregao
-        }
+        } if not restrito_escola else {}
 
         proximo_cadastro_por_item = {
             item_pregao.id: obter_proximo_cadastro_reserva_fila(
                 item_pregao
             )
             for item_pregao in itens_pregao
-        }
+        } if not restrito_escola else {}
 
         cadastros_atuais = (
             CadastroReservaChamadaPublica.objects.filter(
@@ -12808,12 +12902,11 @@ def resultado_chamada_publica(request):
             proximo_cadastro = proximo_cadastro_por_item.get(
                 cadastro.pregao_item_id
             )
-            tem_pendente = cadastro_reserva_tem_contrato_pendente(
-                cadastro
-            )
+            tem_pendente = (cadastro_reserva_tem_contrato_pendente(cadastro) if not restrito_escola else False)
 
             pode_acionar = bool(
-                distratos_abertos_item
+                not restrito_escola
+                and distratos_abertos_item
                 and proximo_cadastro
                 and proximo_cadastro.id == cadastro.id
                 and not tem_pendente
@@ -13972,6 +14065,7 @@ def montar_documento_fornecedores_adjudicados_reserva_chamada(pregao):
     return documento
 
 
+@login_required
 def gerar_fornecedores_adjudicados_reserva_chamada_word(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -13994,6 +14088,7 @@ def gerar_fornecedores_adjudicados_reserva_chamada_word(request, pregao_id):
     return resposta_download_docx(documento, nome)
 
 
+@login_required
 def gerar_fornecedores_adjudicados_reserva_chamada_pdf(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -14426,6 +14521,7 @@ def montar_ata_adjudicacao_chamada_publica(pregao):
     return documento
 
 
+@login_required
 def gerar_ata_fornecedores_participantes_chamada_word(
     request,
     pregao_id,
@@ -14451,6 +14547,7 @@ def gerar_ata_fornecedores_participantes_chamada_word(
     return resposta_download_docx(documento, nome)
 
 
+@login_required
 def gerar_ata_fornecedores_participantes_chamada_pdf(
     request,
     pregao_id,
@@ -14483,6 +14580,7 @@ def gerar_ata_fornecedores_participantes_chamada_pdf(
         )
 
 
+@login_required
 def gerar_ata_adjudicacao_chamada_word(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -14503,6 +14601,7 @@ def gerar_ata_adjudicacao_chamada_word(request, pregao_id):
     return resposta_download_docx(documento, nome)
 
 
+@login_required
 def gerar_ata_adjudicacao_chamada_pdf(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -14530,6 +14629,7 @@ def gerar_ata_adjudicacao_chamada_pdf(request, pregao_id):
         )
 
 
+@login_required
 def gerar_resultado_chamada_publica_word(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id, tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
 
@@ -14548,8 +14648,12 @@ def gerar_resultado_chamada_publica_word(request, pregao_id):
     return response
 
 
+@login_required
 def gerar_resultado_chamada_publica_pdf(request, pregao_id):
-    pregao = get_object_or_404(Pregao, id=pregao_id, tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
+    pregao = get_object_or_404(
+        chamadas_permitidas_resultado(request, Pregao.objects.filter(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)),
+        id=pregao_id,
+    )
 
     libreoffice = encontrar_libreoffice()
 
@@ -14869,6 +14973,7 @@ def _chamada_nome_certidao_regularidade(pregao):
     return f"Certidao_Regularidade_Chamada_Publica_{pregao.numero}_{pregao.ano}"
 
 
+@login_required
 def gerar_certidao_regularidade_chamada_publica_word(request, pregao_id):
     pregao = _chamada_get_certame_documento(request, pregao_id)
     if pregao is None:
@@ -14889,6 +14994,7 @@ def gerar_certidao_regularidade_chamada_publica_word(request, pregao_id):
         return redirect(_chamada_redirect_resultado(pregao))
 
 
+@login_required
 def gerar_certidao_regularidade_chamada_publica_pdf(request, pregao_id):
     pregao = _chamada_get_certame_documento(request, pregao_id)
     if pregao is None:
@@ -15032,6 +15138,7 @@ def _chamada_nome_despacho_homologacao(pregao):
     return f"Despacho_Homologacao_Chamada_Publica_{pregao.numero}_{pregao.ano}"
 
 
+@login_required
 def gerar_despacho_homologacao_chamada_publica_word(request, pregao_id):
     pregao = _chamada_get_certame_documento(request, pregao_id)
     if pregao is None:
@@ -15052,6 +15159,7 @@ def gerar_despacho_homologacao_chamada_publica_word(request, pregao_id):
         return redirect(_chamada_redirect_resultado(pregao))
 
 
+@login_required
 def gerar_despacho_homologacao_chamada_publica_pdf(request, pregao_id):
     pregao = _chamada_get_certame_documento(request, pregao_id)
     if pregao is None:
@@ -15201,6 +15309,7 @@ def _chamada_nome_extrato_homologacao(pregao):
     return f"Extrato_Homologacao_Chamada_Publica_{pregao.numero}_{pregao.ano}"
 
 
+@login_required
 def gerar_extrato_homologacao_chamada_publica_word(request, pregao_id):
     pregao = _chamada_get_certame_documento(request, pregao_id)
     if pregao is None:
@@ -15221,6 +15330,7 @@ def gerar_extrato_homologacao_chamada_publica_word(request, pregao_id):
         return redirect(_chamada_redirect_resultado(pregao))
 
 
+@login_required
 def gerar_extrato_homologacao_chamada_publica_pdf(request, pregao_id):
     pregao = _chamada_get_certame_documento(request, pregao_id)
     if pregao is None:
@@ -15476,6 +15586,7 @@ def _chamada_nome_extrato_contrato(pregao):
     return f"Extrato_Contrato_Chamada_Publica_{pregao.numero}_{pregao.ano}"
 
 
+@login_required
 def gerar_extrato_contrato_chamada_publica_word(request, pregao_id, municipio_id=None):
     pregao = _chamada_get_certame_documento(request, pregao_id)
     if pregao is None:
@@ -15496,6 +15607,7 @@ def gerar_extrato_contrato_chamada_publica_word(request, pregao_id, municipio_id
         return redirect(_chamada_redirect_resultado(pregao))
 
 
+@login_required
 def gerar_extrato_contrato_chamada_publica_pdf(request, pregao_id, municipio_id=None):
     pregao = _chamada_get_certame_documento(request, pregao_id)
     if pregao is None:
@@ -15618,7 +15730,6 @@ def relatorios_quantidade_contratada_item(pregao, item, escola=None):
     if escola:
         filtros = filtros & (
             models.Q(contrato__escola=escola)
-            | models.Q(quantitativo_escola__escola=escola)
         )
 
     return (
@@ -15629,6 +15740,7 @@ def relatorios_quantidade_contratada_item(pregao, item, escola=None):
     ) or Decimal("0")
 
 
+@login_required
 def relatorios_calendario_certames(request):
     hoje = timezone.localdate()
 
@@ -15637,6 +15749,8 @@ def relatorios_calendario_certames(request):
         .prefetch_related("municipios")
         .order_by("data_pregao", "-ano", "-numero")
     )
+
+    certames = relatorios_certames_permitidos(request).order_by("data_pregao", "-ano", "-numero")
 
     linhas = []
 
@@ -15672,6 +15786,7 @@ def relatorios_calendario_certames(request):
     )
 
 
+@login_required
 def relatorios_quantitativo_certame(request):
     certames = relatorios_certames_permitidos(request)
     pregao_id = request.GET.get("pregao")
@@ -15925,6 +16040,7 @@ def _relatorios_media_exportar_pdf(pregao, dados, nome_base):
     return resposta_download_pdf(documento, nome_base)
 
 
+@login_required
 def relatorios_media_precos_certame(request):
     from django.contrib.auth.views import redirect_to_login
 
@@ -15967,6 +16083,7 @@ def relatorios_media_precos_certame(request):
     })
 
 
+@login_required
 def relatorios_quantitativo_escola(request):
     certames = relatorios_certames_permitidos(request)
     pregao_id = request.GET.get("pregao")
@@ -16021,6 +16138,7 @@ def relatorios_quantitativo_escola(request):
     )
 
 
+@login_required
 def relatorios_saldo_certame(request):
     certames = relatorios_certames_permitidos(request)
     pregao_id = request.GET.get("pregao")
@@ -16145,6 +16263,7 @@ def relatorios_saldo_certame(request):
         },
     )
 
+@login_required
 def relatorios_saldo_escola(request):
     certames = relatorios_certames_permitidos(request)
     pregao_id = request.GET.get("pregao")
@@ -16208,6 +16327,7 @@ def relatorios_saldo_escola(request):
     )
 
 
+@login_required
 def relatorios_escolas_por_certame(request, pregao_id):
     pregao = relatorios_certame_permitido_ou_404(request, pregao_id)
     escolas = relatorios_escolas_permitidas_por_certame(request, pregao)
@@ -16286,6 +16406,7 @@ def relatorios_fornecedores_com_contratos_permitidos(request):
     return fornecedores.distinct().order_by("razao_social")
 
 
+@login_required
 def relatorios_contratos_por_escola(request):
     certames = relatorios_certames_permitidos(request)
     escolas = relatorios_escolas_com_contratos_permitidas(request)
@@ -16329,6 +16450,7 @@ def relatorios_contratos_por_escola(request):
     )
 
 
+@login_required
 def relatorios_contratos_por_fornecedor(request):
     certames = relatorios_certames_permitidos(request)
     fornecedores = relatorios_fornecedores_com_contratos_permitidos(request)
@@ -16344,7 +16466,7 @@ def relatorios_contratos_por_fornecedor(request):
 
     if filtros["pregao"]:
         contratos = contratos.filter(pregao_id=filtros["pregao"])
-        fornecedores = fornecedores.filter(contratos_gerados__pregao_id=filtros["pregao"]).distinct()
+        fornecedores = fornecedores.filter(contratos_gerados__in=relatorios_contratos_base_permitidos(request).filter(pregao_id=filtros["pregao"])).distinct()
 
     if filtros["fornecedor"]:
         contratos = contratos.filter(fornecedor_id=filtros["fornecedor"])
@@ -16495,6 +16617,7 @@ def relatorios_montar_itens_sem_contrato(pregao, escola=None):
     return linhas
 
 
+@login_required
 def relatorios_itens_sem_contrato(request):
     certames = relatorios_certames_permitidos(request)
     pregao_id = request.GET.get("pregao") or ""
@@ -16541,6 +16664,7 @@ def relatorios_itens_sem_contrato(request):
 
 
 
+@login_required
 def relatorios_escolas_contratos_por_certame(request, pregao_id):
     pregao = relatorios_certame_permitido_ou_404(request, pregao_id)
 
@@ -16578,6 +16702,7 @@ def relatorios_escolas_contratos_por_certame(request, pregao_id):
     return JsonResponse({"escolas": dados})
 
 
+@login_required
 def relatorios_fornecedores_contratos_por_certame(request, pregao_id):
     pregao = relatorios_certame_permitido_ou_404(request, pregao_id)
 
@@ -16591,7 +16716,7 @@ def relatorios_fornecedores_contratos_por_certame(request, pregao_id):
         if not escola:
             fornecedores = fornecedores.none()
         else:
-            fornecedores = fornecedores.filter(contratos_gerados__escola=escola)
+            fornecedores = Fornecedor.objects.filter(contratos_gerados__in=ContratoGerado.objects.filter(pregao=pregao, escola=escola))
 
     fornecedores = fornecedores.distinct().order_by("razao_social")
 
@@ -16641,6 +16766,7 @@ def relatorios_aplicar_filtro_contrato_base(queryset, filtros):
 
     return queryset
 
+@login_required
 def relatorios_resumo_financeiro_certame(request):
     certames = relatorios_certames_permitidos(request)
     pregao_id = request.GET.get("pregao") or ""
@@ -16745,6 +16871,7 @@ def relatorios_resumo_financeiro_certame(request):
         },
     )
 
+@login_required
 def relatorios_resumo_financeiro_escola(request):
     certames = relatorios_certames_permitidos(request)
     escolas = relatorios_escolas_com_contratos_permitidas(request)
@@ -16843,6 +16970,7 @@ def relatorios_resumo_financeiro_escola(request):
         },
     )
 
+@login_required
 def relatorios_distratos(request):
     certames = relatorios_certames_permitidos(request)
     escolas = relatorios_escolas_com_contratos_permitidas(request)
@@ -16871,7 +16999,7 @@ def relatorios_distratos(request):
     if filtros["pregao"]:
         distratos = distratos.filter(contrato__pregao_id=filtros["pregao"])
         escolas = escolas.filter(contratos_gerados__pregao_id=filtros["pregao"]).distinct()
-        fornecedores = fornecedores.filter(contratos_gerados__pregao_id=filtros["pregao"]).distinct()
+        fornecedores = fornecedores.filter(contratos_gerados__in=relatorios_contratos_base_permitidos(request).filter(pregao_id=filtros["pregao"])).distinct()
 
     if filtros["escola"] and not relatorios_usuario_eh_consulta_escola(request):
         distratos = distratos.filter(contrato__escola_id=filtros["escola"])
@@ -16911,6 +17039,7 @@ def relatorios_distratos(request):
         },
     )
 
+@login_required
 def relatorios_realinhamentos(request):
     certames = relatorios_certames_permitidos(request)
     escolas = relatorios_escolas_com_contratos_permitidas(request)
@@ -16940,7 +17069,7 @@ def relatorios_realinhamentos(request):
     if filtros["pregao"]:
         realinhamentos = realinhamentos.filter(contrato__pregao_id=filtros["pregao"])
         escolas = escolas.filter(contratos_gerados__pregao_id=filtros["pregao"]).distinct()
-        fornecedores = fornecedores.filter(contratos_gerados__pregao_id=filtros["pregao"]).distinct()
+        fornecedores = fornecedores.filter(contratos_gerados__in=relatorios_contratos_base_permitidos(request).filter(pregao_id=filtros["pregao"])).distinct()
 
     if filtros["escola"] and not relatorios_usuario_eh_consulta_escola(request):
         realinhamentos = realinhamentos.filter(contrato__escola_id=filtros["escola"])
@@ -16985,6 +17114,7 @@ def relatorios_realinhamentos(request):
         },
     )
 
+@login_required
 def relatorios_consolidado_chamada_publica(request):
     chamadas = relatorios_certames_permitidos(request).filter(
         tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA,
@@ -17039,6 +17169,25 @@ def relatorios_consolidado_chamada_publica(request):
             contratados_por_fornecedor_item[chave]["quantidade"] += contrato_item.quantidade_contratada or Decimal("0")
             contratados_por_fornecedor_item[chave]["valor"] += contrato_item.valor_total or Decimal("0")
 
+        if relatorios_usuario_eh_consulta_escola(request):
+            # A adjudicação é do certame, não da escola. Exibir só contratos
+            # próprios; não atribuir valores/quantidades globais à escola.
+            grupos = {}
+            for contrato_item in itens_contratados:
+                chave = (contrato_item.contrato.fornecedor_id, contrato_item.item_id)
+                if chave not in grupos:
+                    grupos[chave] = {
+                        "fornecedor": contrato_item.contrato.fornecedor,
+                        "item": contrato_item.item,
+                        "unidade": relatorios_unidade_item(contrato_item.item),
+                        "quantidade_adjudicada": None, "valor_adjudicado": None,
+                        "quantidade_contratada": contratados_por_fornecedor_item[chave]["quantidade"],
+                        "valor_contratado": contratados_por_fornecedor_item[chave]["valor"],
+                        "saldo_quantidade": None, "saldo_valor": None,
+                    }
+            linhas = sorted(grupos.values(), key=lambda l: (l["fornecedor"].razao_social, l["item"].nome_item))
+            resultados = ResultadoChamadaPublicaItem.objects.none()
+
         for resultado in resultados:
             chave = (resultado.fornecedor_id, resultado.item_id)
             contratado = contratados_por_fornecedor_item.get(
@@ -17067,9 +17216,9 @@ def relatorios_consolidado_chamada_publica(request):
             )
 
     totais = {
-        "adjudicado": sum((linha["valor_adjudicado"] for linha in linhas), Decimal("0")),
+        "adjudicado": sum((linha["valor_adjudicado"] or Decimal("0") for linha in linhas), Decimal("0")),
         "contratado": sum((linha["valor_contratado"] for linha in linhas), Decimal("0")),
-        "saldo": sum((linha["saldo_valor"] for linha in linhas), Decimal("0")),
+        "saldo": sum((linha["saldo_valor"] or Decimal("0") for linha in linhas), Decimal("0")),
     }
 
     return render(
