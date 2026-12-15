@@ -132,6 +132,7 @@ def _preencher_tabela_fornecedor(table, fornecedor):
     )
 
 
+@login_required
 def relacao_fornecedores_word(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -401,6 +402,7 @@ def _pagina_certames_cadastrados(request, tipo):
     return pagina
 
 
+@login_required
 def pregoes(request):
     filtro_tipo_certame = _filtro_tipo_certame(request)
     if request.method == "POST":
@@ -430,6 +432,7 @@ def pregoes(request):
     )
 
 
+@login_required
 @transaction.atomic
 def editar_pregao(request, pregao_id):
     filtro_tipo_certame = _filtro_tipo_certame(request)
@@ -481,6 +484,7 @@ def editar_pregao(request, pregao_id):
     )
 
 
+@login_required
 def editar_ordenador_despesas(request, pregao_id):
     """
     Permite cadastrar/alterar somente Nome, RG e CPF do ordenador de despesas.
@@ -803,6 +807,7 @@ def _substituir_item_certame(request, pregao_id, item_id):
         return redirect(url_voltar)
 
 
+@login_required
 @transaction.atomic
 def quantitativo_pregao(request):
     pode_substituir = _pode_substituir_item_certame(request.user)
@@ -960,6 +965,7 @@ def quantitativo_pregao(request):
     )
 
 
+@login_required
 @transaction.atomic
 def quantitativo_escola(request):
     pregoes_lista = (
@@ -1308,6 +1314,7 @@ def obter_escola_consulta_usuario(request):
     return perfil.escola
 
 
+@login_required
 def relatorio_distribuicao(request):
     consulta_escola = usuario_eh_consulta_escola(request)
     escola_consulta = obter_escola_consulta_usuario(request) if consulta_escola else None
@@ -1459,6 +1466,7 @@ def relatorio_distribuicao(request):
         },
     )
 
+@login_required
 def escolas_por_pregao(request, pregao_id):
     pregao = get_object_or_404(Pregao, id=pregao_id)
 
@@ -1487,6 +1495,7 @@ def escolas_por_pregao(request, pregao_id):
 
     return JsonResponse({"escolas": dados})
 
+@login_required
 def itens_por_pregao(request, pregao_id):
     pregao = get_object_or_404(
         Pregao,
@@ -1657,6 +1666,7 @@ def garantir_itens_pregao_para_propostas(pregao):
     return len(quantitativos_pregao)
 
 
+@login_required
 @transaction.atomic
 def media_precos(request):
     pregoes_lista = (
@@ -3012,6 +3022,7 @@ def invalidar_proposta_digital(request, proposta_id):
         )
     return redirect("pregoes:controle_propostas_digitais")
 
+@login_required
 @transaction.atomic
 def propostas_iniciais(request):
     pregoes_lista = (

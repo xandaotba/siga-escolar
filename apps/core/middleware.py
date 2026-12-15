@@ -1,11 +1,13 @@
-from django.conf import settings
 from django.contrib import messages
 from django.shortcuts import redirect
-from django.urls import reverse
+from django.urls import Resolver404, resolve, reverse
+from django.contrib.auth.views import redirect_to_login
+from django.http import HttpResponseForbidden
+from django.utils.cache import add_never_cache_headers
 
 
 def obter_perfil_usuario(user):
-    if not user.is_authenticated:
+    if not user.is_authenticated or not user.is_active:
         return None
 
     if user.is_superuser:
@@ -39,14 +41,14 @@ def usuario_pode_acessar_caminho(user, request):
     - não pode enviar POST para criar/alterar/excluir dados.
     """
 
-    if not user.is_authenticated:
+    if not user.is_authenticated or not user.is_active:
         return False
 
     if user.is_superuser:
         return True
 
     perfil = obter_perfil_usuario(user)
-    caminho = request.path
+    caminho = request.path_info
     metodo = request.method.upper()
 
     caminhos_gerais = [
@@ -56,7 +58,7 @@ def usuario_pode_acessar_caminho(user, request):
         reverse("usuarios:minha_conta"),
     ]
 
-    if any(caminho == item or caminho.startswith(item) for item in caminhos_gerais):
+    if request.path in caminhos_gerais:
         return True
 
     if perfil == "administrador":
@@ -137,57 +139,56 @@ def usuario_pode_acessar_caminho(user, request):
     return False
 
 
-class LoginRequiredMiddleware:
-    """
-    Bloqueia acesso sem login e aplica permissões por perfil.
+# Somente rotas explicitamente públicas. Não liberar prefixos de URLs,
+# STATIC_URL ou MEDIA_URL: um prefixo raiz liberaria todas as páginas.
+ROTAS_PUBLICAS = frozenset({
+    "login",
+    "password_reset",
+    "password_reset_done",
+    "password_reset_confirm",
+    "password_reset_complete",
+    "admin:login",
+    "pregoes:proposta_digital_publica",
+    "pregoes:proposta_digital_publica_amigavel",
+    "pregoes:consultar_cnpj_proposta_digital",
+    "pregoes:finalizar_proposta_digital",
+})
 
-    Exceções públicas:
-    - login;
-    - logout;
-    - admin do Django;
-    - arquivos estáticos;
-    - arquivos de mídia, caso existam.
-    """
+
+class LoginRequiredMiddleware:
+    """Exige autenticação e autorização por padrão, inclusive em POST e AJAX."""
 
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
-        caminho = request.path
+        try:
+            rota = resolve(request.path_info, urlconf=getattr(request, "urlconf", None))
+        except Resolver404:
+            rota = None
 
-        caminhos_livres = [
-            reverse("login"),
-            reverse("logout"),
-            reverse("password_reset"),
-            reverse("password_reset_done"),
-            # A confirmação contém uid/token dinâmicos; liberamos o prefixo.
-            "/redefinir-senha/",
-            # Link público da Proposta Digital. A geração do link fica em
-            # /pregoes/propostas-iniciais/gerar-link-digital/ e continua autenticada.
-            "/pregoes/proposta-digital/",
-            "/admin/",
-            settings.STATIC_URL,
-        ]
+        nome_rota = rota.view_name if rota is not None else None
+        if nome_rota in ROTAS_PUBLICAS:
+            return self.get_response(request)
 
-        media_url = getattr(settings, "MEDIA_URL", None)
-        if media_url:
-            caminhos_livres.append(media_url)
+        user = request.user
+        if not user.is_authenticated or not user.is_active:
+            resposta = redirect_to_login(request.get_full_path())
+        elif rota is not None and rota.namespace == "admin":
+            # O admin mantém suas próprias verificações por modelo e ação.
+            if user.is_staff:
+                resposta = self.get_response(request)
+            else:
+                resposta = HttpResponseForbidden("Acesso não autorizado.")
+        elif rota is None:
+            # Deixa Django tratar URLs inexistentes (404/APPEND_SLASH).
+            resposta = self.get_response(request)
+        elif not usuario_pode_acessar_caminho(user, request):
+            messages.error(request, "Você não tem permissão para acessar esta área do sistema.")
+            resposta = redirect("dashboard")
+        else:
+            resposta = self.get_response(request)
 
-        acesso_livre = any(
-            caminho == caminho_livre or caminho.startswith(caminho_livre)
-            for caminho_livre in caminhos_livres
-        )
-
-        if not request.user.is_authenticated and not acesso_livre:
-            login_url = reverse("login")
-            return redirect(f"{login_url}?next={caminho}")
-
-        if request.user.is_authenticated and not acesso_livre:
-            if not usuario_pode_acessar_caminho(request.user, request):
-                messages.error(
-                    request,
-                    "Você não tem permissão para acessar esta área do sistema.",
-                )
-                return redirect("dashboard")
-
-        return self.get_response(request)
+        # Evita reutilizar páginas privadas de cache após sair da conta.
+        add_never_cache_headers(resposta)
+        return resposta

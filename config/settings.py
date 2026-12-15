@@ -60,9 +60,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Mensagens devem estar disponíveis antes do controle de acesso.
+    "django.contrib.messages.middleware.MessageMiddleware",
     "apps.core.middleware.LoginRequiredMiddleware",
     "apps.auditoria.middleware.AuditoriaMiddleware",
-    "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
