@@ -10232,7 +10232,8 @@ def total_adjudicado_fornecedor_ano(fornecedor, ano, projeto_excluir=None):
     return principal + reserva
 
 
-def renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=None):
+def contexto_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=None):
+    """Contexto financeiro e dados do formulário, comum às duas telas."""
     fornecedores = list(fornecedores)
     totais = totais_adjudicados_por_fornecedor_ano(
         [fornecedor.id for fornecedor in fornecedores],
@@ -10267,20 +10268,39 @@ def renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, pro
                 if nome in dados_post:
                     campos_restaurar[nome] = dados_post.get(nome, "")
 
-    return render(
-        request,
-        "documentos/registrar_projeto_venda.html",
-        {
-            "pregao": pregao,
-            "fornecedores": fornecedores,
-            "linhas_itens": linhas_itens,
-            "projeto": projeto,
-            "modo_edicao": projeto is not None,
-            "dados_post": dados_post,
-            "resumo_financeiro_fornecedores": resumo,
-            "campos_adjudicacao_restaurar": campos_restaurar,
-        },
+    return {
+        "pregao": pregao,
+        "fornecedores": fornecedores,
+        "linhas_itens": linhas_itens,
+        "projeto": projeto,
+        "modo_edicao": projeto is not None,
+        "dados_post": dados_post,
+        "resumo_financeiro_fornecedores": resumo,
+        "campos_adjudicacao_restaurar": campos_restaurar,
+    }
+
+
+
+def renderizar_form_adjudicacao(request, pregao, fornecedores, linhas_itens, projeto=None):
+    contexto = contexto_form_adjudicacao(
+        request, pregao, fornecedores, linhas_itens, projeto=projeto,
     )
+    # O marcador só escolhe o template de retorno; não concede permissões.
+    # O POST continua passando pela mesma view autenticada e pelas validações.
+    if (
+        projeto is None
+        and request.method == "POST"
+        and request.POST.get("origem_adjudicacao") == "resultado"
+        and not usuario_eh_consulta_escola(request)
+    ):
+        contexto.update({
+            "chamadas_publicas": obter_chamadas_publicas_projetos(),
+            "aba": "nova_adjudicacao",
+            "dentro_resultado": True,
+        })
+        return render(request, "documentos/resultado_chamada_publica.html", contexto)
+
+    return render(request, "documentos/registrar_projeto_venda.html", contexto)
 
 
 @login_required
@@ -12753,6 +12773,7 @@ def resultado_chamada_publica(request):
     fornecedores_reserva = []
     fornecedores = []
     linhas_itens = []
+    contexto_adjudicacao = {}
 
     if pregao_id:
         pregao_queryset = chamadas_permitidas_resultado(
@@ -12977,6 +12998,9 @@ def resultado_chamada_publica(request):
             fornecedores, linhas_itens = (
                 montar_contexto_registro_projeto_venda(pregao)
             )
+            contexto_adjudicacao = contexto_form_adjudicacao(
+                request, pregao, fornecedores, linhas_itens,
+            )
 
     return render(
         request,
@@ -12995,6 +13019,7 @@ def resultado_chamada_publica(request):
             "modo_edicao": False,
             "dados_post": {},
             "dentro_resultado": True,
+            **contexto_adjudicacao,
         },
     )
 
