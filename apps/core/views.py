@@ -28,6 +28,54 @@ def escola_vinculada_dashboard(request):
     return perfil.escola
 
 
+def resumo_status_certames_dashboard(pregoes_base):
+    """Usa a situação calculada da Chamada Pública sem gravar no banco.
+
+    O queryset recebido já contém as restrições do perfil Consulta/Escola.
+    Os pregões presenciais continuam usando o status persistido. O resultado
+    calculado é reutilizado na lista recente, nos totais e nos alertas.
+    """
+    # Importação local, como no módulo de pregões, evita dependências circulares.
+    from apps.documentos.views import calcular_status_chamada_publica
+
+    contagens = {
+        Pregao.STATUS_NAO_INICIADO: 0,
+        Pregao.STATUS_EM_ANDAMENTO: 0,
+        Pregao.STATUS_FINALIZADO: 0,
+    }
+    status_chamadas = {}
+
+    # Calcula cada chamada uma única vez, inclusive as que não estão entre
+    # os cinco certames recentes. A consulta distinta preserva o isolamento
+    # da escola e evita contabilizar duas vezes certames com vários vínculos.
+    chamadas = pregoes_base.filter(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
+    for chamada in chamadas.only("id", "tipo_certame", "status").iterator():
+        status = calcular_status_chamada_publica(chamada)
+        status_chamadas[chamada.pk] = status
+        contagens[status] += 1
+
+    demais = pregoes_base.exclude(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
+    for status in contagens:
+        contagens[status] += demais.filter(status=status).count()
+
+    recentes = list(
+        pregoes_base.prefetch_related("municipios", "fornecedores")
+        .order_by("-ano", "-numero")[:5]
+    )
+    for certame in recentes:
+        if certame.pk in status_chamadas:
+            # Instância destinada somente à exibição. Não executar save().
+            certame.status = status_chamadas[certame.pk]
+
+    return (
+        contagens[Pregao.STATUS_NAO_INICIADO],
+        contagens[Pregao.STATUS_EM_ANDAMENTO],
+        contagens[Pregao.STATUS_FINALIZADO],
+        pregoes_base.count(),
+        recentes,
+    )
+
+
 @login_required
 def dashboard(request):
     usuario_consulta_escola = usuario_eh_consulta_escola_dashboard(request)
@@ -104,19 +152,13 @@ def dashboard(request):
                 .count()
             )
 
-            pregoes_nao_iniciados = pregoes_base.filter(
-                status=Pregao.STATUS_NAO_INICIADO
-            ).count()
-
-            pregoes_em_andamento = pregoes_base.filter(
-                status=Pregao.STATUS_EM_ANDAMENTO
-            ).count()
-
-            pregoes_finalizados = pregoes_base.filter(
-                status=Pregao.STATUS_FINALIZADO
-            ).count()
-
-            total_pregoes = pregoes_base.count()
+            (
+                pregoes_nao_iniciados,
+                pregoes_em_andamento,
+                pregoes_finalizados,
+                total_pregoes,
+                pregoes_recentes,
+            ) = resumo_status_certames_dashboard(pregoes_base)
 
             total_contratos = contratos_base.count()
 
@@ -152,12 +194,6 @@ def dashboard(request):
                 .count()
             )
 
-            pregoes_recentes = (
-                pregoes_base
-                .prefetch_related("municipios", "fornecedores")
-                .order_by("-ano", "-numero")[:5]
-            )
-
             if pregoes_em_andamento:
                 alertas.append(
                     {
@@ -190,19 +226,13 @@ def dashboard(request):
         total_escolas = Escola.objects.count()
         total_itens = Item.objects.count()
 
-        pregoes_nao_iniciados = Pregao.objects.filter(
-            status=Pregao.STATUS_NAO_INICIADO
-        ).count()
-
-        pregoes_em_andamento = Pregao.objects.filter(
-            status=Pregao.STATUS_EM_ANDAMENTO
-        ).count()
-
-        pregoes_finalizados = Pregao.objects.filter(
-            status=Pregao.STATUS_FINALIZADO
-        ).count()
-
-        total_pregoes = Pregao.objects.count()
+        (
+            pregoes_nao_iniciados,
+            pregoes_em_andamento,
+            pregoes_finalizados,
+            total_pregoes,
+            pregoes_recentes,
+        ) = resumo_status_certames_dashboard(Pregao.objects.all())
 
         total_contratos = ContratoGerado.objects.count()
 
@@ -234,18 +264,12 @@ def dashboard(request):
             Q(numero_termo_aditivo="") | Q(data_termo_aditivo__isnull=True)
         ).count()
 
-        pregoes_recentes = (
-            Pregao.objects.all()
-            .prefetch_related("municipios", "fornecedores")
-            .order_by("-ano", "-numero")[:5]
-        )
-
         if pregoes_em_andamento:
             alertas.append(
                 {
                     "tipo": "info",
-                    "titulo": "Pregões em andamento",
-                    "descricao": f"{pregoes_em_andamento} pregão(ões) ainda estão em fase de execução.",
+                    "titulo": "Certames em andamento",
+                    "descricao": f"{pregoes_em_andamento} certame(s) ainda estão em andamento.",
                 }
             )
 
