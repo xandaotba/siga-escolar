@@ -49,6 +49,10 @@
         color: #92400e;
     }
 
+    .audit-descricao { font-weight: 650; color: #1e293b; line-height: 1.4; }
+    .audit-details { margin-top: 6px; font-size: 12px; color: #64748b; overflow-wrap: anywhere; }
+    .audit-details summary { cursor: pointer; color: #475569; }
+    .audit-note { color: #64748b; font-size: 13px; margin: 0 0 14px; }
     .audit-pagination {
         display: flex;
         align-items: center;
@@ -72,7 +76,7 @@
         <div class="audit-filter-grid">
             <div class="form-group">
                 <label>Usuário</label>
-                <input type="text" name="usuario" value="{{ filtros.usuario }}" placeholder="Login do usuário">
+                <input type="text" name="usuario" value="{{ filtros.usuario }}" placeholder="Nome ou login do usuário">
             </div>
 
             <div class="form-group">
@@ -89,8 +93,8 @@
                 <label>Módulo</label>
                 <select name="modulo">
                     <option value="">Todos</option>
-                    {% for modulo in modulos %}
-                    <option value="{{ modulo }}" {% if filtros.modulo == modulo %}selected{% endif %}>{{ modulo }}</option>
+                    {% for modulo, rotulo in modulos %}
+                    <option value="{{ modulo }}" {% if filtros.modulo == modulo %}selected{% endif %}>{{ rotulo }}</option>
                     {% endfor %}
                 </select>
             </div>
@@ -120,6 +124,7 @@
 
 <div class="card" style="margin-top:20px;">
     <h2>Registros</h2>
+    <p class="audit-note">As solicitações identificam a operação enviada ao sistema. Quando o histórico não contém a confirmação de salvamento nem os campos alterados, esses detalhes não podem ser comprovados. As referências atuais ajudam a localizar os cadastros e podem ter mudado desde o registro.</p>
 
     <div class="table-wrapper">
         <table class="audit-table">
@@ -147,14 +152,23 @@
                             {{ registro.get_acao_display }}
                         </span>
                     </td>
-                    <td>{{ registro.modulo }}</td>
+                    <td>{{ registro.modulo_amigavel }}</td>
                     <td>
-                        {{ registro.descricao }}
+                        <div class="audit-descricao">{{ registro.descricao_amigavel }}</div>
                         {% if registro.objeto_repr %}
-                        <small>Objeto: {{ registro.objeto_repr }}</small>
+                        <small>Objeto registrado: {{ registro.objeto_repr }}</small>
                         {% endif %}
-                        {% if registro.caminho %}
-                        <small>{{ registro.metodo }} {{ registro.caminho }}</small>
+                        {% for referencia in registro.referencias_auditoria %}
+                        <small>{{ referencia }}</small>
+                        {% endfor %}
+                        {% if registro.registro_tecnico or registro.caminho_exibicao %}
+                        <details class="audit-details">
+                            <summary>Detalhes técnicos</summary>
+                            {% if registro.registro_tecnico %}<small>Descrição original: {{ registro.descricao_original_exibicao }}</small>{% endif %}
+                            {% if registro.caminho_exibicao %}<small>{{ registro.metodo }} {{ registro.caminho_exibicao }}</small>{% endif %}
+                            {% if registro.view_name %}<small>Função: {{ registro.view_name }}</small>{% endif %}
+                            <small>Ação registrada: {{ registro.get_acao_display }}</small>
+                        </details>
                         {% endif %}
                     </td>
                     <td>{{ registro.ip|default:"-" }}</td>
@@ -176,11 +190,11 @@
 
         <div class="actions">
             {% if page_obj.has_previous %}
-            <a class="btn btn-secondary" href="?page={{ page_obj.previous_page_number }}&usuario={{ filtros.usuario }}&acao={{ filtros.acao }}&modulo={{ filtros.modulo }}&busca={{ filtros.busca }}&data_inicial={{ filtros.data_inicial }}&data_final={{ filtros.data_final }}">Anterior</a>
+            <a class="btn btn-secondary" href="?page={{ page_obj.previous_page_number }}{% if query_filtros %}&amp;{{ query_filtros }}{% endif %}">Anterior</a>
             {% endif %}
 
             {% if page_obj.has_next %}
-            <a class="btn btn-secondary" href="?page={{ page_obj.next_page_number }}&usuario={{ filtros.usuario }}&acao={{ filtros.acao }}&modulo={{ filtros.modulo }}&busca={{ filtros.busca }}&data_inicial={{ filtros.data_inicial }}&data_final={{ filtros.data_final }}">Próxima</a>
+            <a class="btn btn-secondary" href="?page={{ page_obj.next_page_number }}{% if query_filtros %}&amp;{{ query_filtros }}{% endif %}">Próxima</a>
             {% endif %}
         </div>
     </div>
