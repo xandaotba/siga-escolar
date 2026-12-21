@@ -15045,40 +15045,65 @@ def gerar_certidao_regularidade_chamada_publica_pdf(request, pregao_id):
 # ------------------------------------------------------------
 
 
-def _chamada_lista_fornecedores_despacho_homologacao(fornecedores):
-    """
-    Retorna a relação dos fornecedores adjudicados para o novo modelo do
-    Despacho de Homologação, com CPF/CNPJ, valor total em moeda e por extenso.
-    """
-    linhas = []
-
-    for indice, item in enumerate(fornecedores):
-        fornecedor = item["fornecedor"]
-        valor_total = item["valor_total"] or Decimal("0.00")
-
-        if indice < 26:
-            rotulo = chr(ord("a") + indice)
-        else:
-            rotulo = str(indice + 1)
-
-        documento = _fornecedor_cpf_cnpj_chamada(fornecedor)
-
-        linhas.append(
-            f"{rotulo}) {fornecedor.razao_social or ''}, "
-            f"CNPJ/CPF: {documento or '-'}, "
-            f"Valor Total: {formatar_moeda_br(valor_total)} "
-            f"({valor_por_extenso(valor_total)});"
-        )
-
-    if not linhas:
+def _chamada_inserir_fornecedores_despacho_homologacao(documento, fornecedores):
+    """Replica a linha numerada do modelo uma vez para cada fornecedor."""
+    if not fornecedores:
         raise ValueError(
             "Não existem fornecedores adjudicados registrados nesta Chamada Pública."
         )
 
-    # O último fornecedor encerra com ponto, conforme o novo modelo.
-    linhas[-1] = linhas[-1].rstrip(";") + "."
+    paragrafos_base = [
+        paragrafo
+        for paragrafo in documento.paragraphs
+        if "[NOME DO FORNECEDOR]" in paragrafo.text
+    ]
+    if len(paragrafos_base) != 1:
+        raise ValueError(
+            "O modelo do Despacho de Homologação deve conter uma única "
+            "linha-base de fornecedor."
+        )
 
-    return "\n".join(linhas)
+    paragrafo_base = paragrafos_base[0]
+    # Copia a linha original antes de preencher: conserva os estilos, o
+    # recuo e a numeração automática já configurada no Word.
+    elemento_base = deepcopy(paragrafo_base._p)
+    anterior = paragrafo_base
+
+    for indice, item in enumerate(fornecedores):
+        fornecedor = item["fornecedor"]
+        nome = (fornecedor.razao_social or "").strip()
+        cpf_cnpj = (_fornecedor_cpf_cnpj_chamada(fornecedor) or "").strip()
+        if not nome or not cpf_cnpj:
+            raise ValueError(
+                f"Confira o nome e o CPF/CNPJ do fornecedor {nome or fornecedor.id} "
+                "antes de gerar o Despacho de Homologação."
+            )
+
+        if indice == 0:
+            paragrafo = paragrafo_base
+        else:
+            elemento = deepcopy(elemento_base)
+            # O Word exige identificadores de parágrafo distintos.
+            elemento.attrib.pop(qn("w14:paraId"), None)
+            elemento.attrib.pop(qn("w14:textId"), None)
+            anterior._p.addnext(elemento)
+            paragrafo = Paragraph(elemento, paragrafo_base._parent)
+
+        valor_total = item["valor_total"] or Decimal("0.00")
+        substituicoes = {
+            "[NOME DO FORNECEDOR]": nome,
+            "[CNPJ/CPF DO FORNECEDOR]": cpf_cnpj,
+            "R$[VALOR TORAL DO FORNECEDOR]": formatar_moeda_br(valor_total),
+            "[Valor Por Extenso]": valor_por_extenso(valor_total),
+        }
+        for chave, valor in substituicoes.items():
+            if not _homologacao_substituir_preservando_runs(paragrafo, chave, valor):
+                raise ValueError(
+                    f"O modelo do Despacho de Homologação não contém o campo {chave}."
+                )
+
+        paragrafo.paragraph_format.keep_together = True
+        anterior = paragrafo
 
 
 def montar_despacho_homologacao_chamada_publica_word(pregao):
@@ -15101,6 +15126,13 @@ def montar_despacho_homologacao_chamada_publica_word(pregao):
             "de gerar o Despacho de Homologação."
         )
 
+    if not pregao.data_pregao:
+        raise ValueError(
+            "Cadastre a data da Chamada Pública antes de gerar o Despacho de Homologação."
+        )
+
+    # A mesma base utilizada no Extrato de Homologação: somente adjudicações
+    # registradas da própria Chamada Pública, agrupadas por fornecedor.
     dados = _chamada_dados_homologacao(pregao)
 
     municipios = list(pregao.municipios.all().order_by("nome"))
@@ -15112,14 +15144,12 @@ def montar_despacho_homologacao_chamada_publica_word(pregao):
         else f"aos municípios de {texto_municipios}"
     )
 
-    texto_fornecedores = (
-        "e os fornecedores adjudicados abaixo relacionados:\n"
-        + _chamada_lista_fornecedores_despacho_homologacao(
-            dados["fornecedores"]
-        )
-    )
-
     documento = Document(caminho_modelo)
+
+    _chamada_inserir_fornecedores_despacho_homologacao(
+        documento,
+        dados["fornecedores"],
+    )
 
     substituicoes = {
         "[N° DA CHAMADA]": str(pregao.numero or ""),
@@ -15128,24 +15158,30 @@ def montar_despacho_homologacao_chamada_publica_word(pregao):
         "ao município de [Municípios da Chamada]/MT": trecho_atendimento,
         "[Municípios da Chamada]/MT": texto_municipios,
         "[Municípios da Chamada]": texto_municipios,
-        (
-            "e Fornecedor: [NOME DO FORNECEDOR], "
-            "CNPJ/CPF: [CNPJ/CPF DO FORNECEDOR], "
-            "Valor Total: R$[VALOR TORAL DO FORNECEDOR] "
-            "([Valor Por Extenso])."
-        ): texto_fornecedores,
-        "[NOME DO FORNECEDOR]": "",
-        "[CNPJ/CPF DO FORNECEDOR]": "",
-        "[VALOR TORAL DO FORNECEDOR]": "",
-        "[Valor Por Extenso]": "",
-        "[Data do Certame por extenso]": (
-            data_por_extenso(pregao.data_pregao)
-            if pregao.data_pregao
-            else ""
-        ),
+        "Fornecedores: nome dos fornecedores contendo CNPJ ou CPF;": "Fornecedores:",
+        "R$[VALOR TORAL DA CHAMADA]": formatar_moeda_br(dados["valor_total"]),
+        "[VALOR TORAL DA CHAMADA POR EXTENSO]": valor_por_extenso(dados["valor_total"]),
+        "[Data do Certame por extenso]": data_por_extenso(pregao.data_pregao),
         "[Nome do Ordenador de Despesas]": nome_ordenador,
         "[CPF DO ORDENADOR DE DESPESAS]": cpf_ordenador,
     }
+
+    # Mantém o cabeçalho da lista junto ao primeiro fornecedor e evita
+    # separar a data do bloco de assinatura quando houver várias páginas.
+    bloco_assinatura = False
+    for paragrafo in documento.paragraphs:
+        if paragrafo.text.startswith("Fornecedores:"):
+            paragrafo.paragraph_format.keep_with_next = True
+        if paragrafo.text.startswith("VALOR TOTAL:"):
+            paragrafo.paragraph_format.keep_together = True
+        if "[Data do Certame por extenso]" in paragrafo.text:
+            bloco_assinatura = True
+        if bloco_assinatura:
+            paragrafo.paragraph_format.keep_together = True
+            if paragrafo.text.strip().casefold() == "ordenador de despesas":
+                bloco_assinatura = False
+            else:
+                paragrafo.paragraph_format.keep_with_next = True
 
     _chamada_substituir_documento_preservando_runs(
         documento,
