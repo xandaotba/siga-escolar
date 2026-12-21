@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+
+{% block title %}Prévia do Contrato da Chamada Pública | Sistema de Certames{% endblock %}
+{% block page_title %}Prévia do Contrato da Chamada Pública{% endblock %}
+{% block page_subtitle %}Conferência dos itens selecionados antes da geração definitiva{% endblock %}
+
+{% block content %}
+<style>
+    .previa-chamada {
+        font-size: 13px;
+        line-height: 1.4;
+    }
+    .previa-chamada .card {
+        padding: 12px 14px;
+        margin-bottom: 12px;
+    }
+    .previa-chamada h2 { font-size: 16px; margin: 0 0 8px; }
+    .previa-chamada h3 { font-size: 15px; margin: 0 0 5px; }
+    .previa-chamada p { margin: 4px 0; line-height: 1.4; }
+    .previa-chamada .dados-partes {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+    .previa-chamada .dados-partes > div {
+        border: 1px solid #dbe3ef;
+        border-radius: 10px;
+        padding: 10px 12px;
+        overflow-wrap: anywhere;
+    }
+    .previa-chamada .dados-partes h3 { color: #0f2f57; }
+    .previa-chamada .table-wrapper { overflow-x: auto; }
+    .previa-chamada table th,
+    .previa-chamada table td {
+        padding: 6px 8px;
+        font-size: 12px;
+        line-height: 1.35;
+    }
+    .previa-chamada table th:nth-child(n+5),
+    .previa-chamada table td:nth-child(n+5) {
+        white-space: nowrap;
+        text-align: right;
+    }
+    .previa-chamada .total-previa {
+        text-align: right;
+        color: #147044;
+        font-size: 19px;
+        font-weight: 800;
+        margin-top: 10px;
+    }
+    .previa-chamada .actions {
+        gap: 6px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+    }
+    .previa-chamada .btn {
+        padding: 7px 11px;
+        font-size: 13px;
+    }
+    @media (max-width: 700px) {
+        .previa-chamada .dados-partes { grid-template-columns: minmax(0, 1fr); }
+        .previa-chamada .total-previa { text-align: left; }
+    }
+</style>
+
+<div class="previa-chamada">
+{% if messages %}
+    {% for message in messages %}
+        {% if message.tags == "warning" %}<div class="alert alert-warning">{{ message }}</div>
+        {% elif message.tags == "success" %}<div class="alert alert-success">{{ message }}</div>
+        {% else %}<div class="alert alert-error">{{ message }}</div>{% endif %}
+    {% endfor %}
+{% endif %}
+<div class="card">
+    <h2>Dados do contrato</h2>
+    <p><strong>Chamada Pública:</strong> {{ pregao.numero }}/{{ pregao.ano }} &nbsp; <strong>Data:</strong> {{ pregao.data_pregao|date:"d/m/Y" }}</p>
+    <div class="dados-partes">
+        <div>
+            <h3>Escola</h3>
+            <p><strong>Nome:</strong> {{ escola.nome_escola }}</p>
+            <p><strong>CNPJ:</strong> {{ escola.cnpj }}</p>
+            <p><strong>Endereço:</strong> {{ escola.endereco }}, {{ escola.numero }} - {{ escola.bairro }}</p>
+            <p><strong>Município:</strong> {{ escola.municipio.nome }}{% if escola.municipio.uf %}/{{ escola.municipio.uf }}{% endif %}</p>
+            <p><strong>Presidente do CDCE:</strong> {{ escola.presidente_cdce }}</p>
+            <p><strong>CPF do Presidente:</strong> {{ escola.cpf_presidente }}</p>
+        </div>
+        <div>
+            <h3>Fornecedor</h3>
+            <p><strong>Nome/Razão Social:</strong> {{ fornecedor.razao_social }}</p>
+            <p><strong>Tipo:</strong> {{ fornecedor.get_tipo_fornecedor_chamada_display }}</p>
+            <p><strong>CPF/CNPJ:</strong> {{ documento_fornecedor|default:"-" }}</p>
+            <p><strong>Endereço:</strong> {{ fornecedor.endereco|default:"-" }}</p>
+            <p><strong>Representante:</strong> {{ representante_fornecedor|default:"-" }}</p>
+            <p><strong>CPF do Representante:</strong> {{ cpf_representante_fornecedor|default:"-" }}</p>
+            <p><strong>E-mail:</strong> {{ fornecedor.email|default:"-" }}</p>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <h2>Itens selecionados para este contrato</h2>
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>Origem</th>
+                    <th>Item</th>
+                    <th>Marca</th>
+                    <th>Unidade</th>
+                    <th>Saldo Escola</th>
+                    <th>Saldo Adjudicado</th>
+                    <th>Quantidade Disponível</th>
+                    <th>Qtd. a Contratar</th>
+                    <th>Saldo para Futuro</th>
+                    <th>Valor Unitário</th>
+                    <th>Valor Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in itens_contrato %}
+                <tr>
+                    <td>
+                        {% if item.adjudicacao_reserva %}
+                        <span class="badge badge-warning">Cadastro Reserva</span>
+                        {% if item.classificacao_reserva %}<div>{{ item.classificacao_reserva }}º classificado</div>{% endif %}
+                        {% else %}
+                        <span class="badge badge-success">Adjudicação Principal</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ item.item.nome_item }}</td>
+                    <td>{{ item.marca|default:"-" }}</td>
+                    <td>{{ item.unidade }}</td>
+                    <td>{{ item.saldo_escola_br }}</td>
+                    <td>{{ item.saldo_origem_br }}</td>
+                    <td>{{ item.saldo_disponivel_br }}</td>
+                    <td><strong>{{ item.quantidade_br }}</strong></td>
+                    <td>{{ item.saldo_apos_contrato_br }}</td>
+                    <td>{{ item.valor_unitario_br }}</td>
+                    <td>{{ item.valor_total_br }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="total-previa">Valor Total do Contrato: {{ valor_total_contrato_br }}</div>
+</div>
+
+<div class="card">
+    <h2>Confirmar contrato</h2>
+    <p>Esta é apenas a prévia. Os saldos serão conferidos novamente e o contrato será registrado somente após a confirmação.</p>
+    <div class="actions">
+        <a class="btn btn-secondary" href="{% url 'documentos:contratos_chamada_publica_pregao' pregao.id %}">Voltar para Base de Contratos</a>
+        <form method="post" action="{% url 'documentos:contratos_chamada_publica_pregao' pregao.id %}">
+            {% csrf_token %}
+            <input type="hidden" name="etapa" value="confirmar">
+            <input type="hidden" name="previa_token" value="{{ previa_token }}">
+            <button class="btn btn-success" type="submit" onclick="return confirm('Confirmar geração deste contrato? Após confirmar, as quantidades serão abatidas do saldo disponível.');">Gerar Contrato Definitivo</button>
+        </form>
+    </div>
+</div>
+</div>
+{% endblock %}

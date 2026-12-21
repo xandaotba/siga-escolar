@@ -66,12 +66,12 @@
                     <td>{{ item.ordem }}</td>
                     <td>{{ item.item.nome_item }}</td>
                     <td>{{ item.marca }}</td>
-                    <td>{{ item.quantidade_disponivel }}</td>
-                    <td>{{ item.quantidade_contratar }}</td>
-                    <td>{{ item.saldo_nao_contratado }}</td>
+                    <td>{{ item.saldo_disponivel_br }}</td>
+                    <td>{{ item.quantidade_contratar_br }}</td>
+                    <td>{{ item.saldo_apos_contrato_br }}</td>
                     <td>{{ item.unidade }}</td>
-                    <td>R$ {{ item.valor_unitario }}</td>
-                    <td>R$ {{ item.valor_total_item }}</td>
+                    <td>{{ item.valor_unitario_br }}</td>
+                    <td>{{ item.valor_total_item_br }}</td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -79,7 +79,7 @@
     </div>
 
     <h3 style="text-align: right;">
-        Valor Total do Contrato: R$ {{ valor_total_contrato }}
+        Valor Total do Contrato: {{ valor_total_contrato_br }}
     </h3>
 </div>
 
@@ -97,12 +97,13 @@
 
         <form method="post" action="{% url 'documentos:registrar_contrato' pregao.id escola.id fornecedor.id %}">
             {% csrf_token %}
+            <input type="hidden" name="formato_quantidade" value="br">
         
             {% for item in itens_contrato %}
             <input type="hidden" name="quantitativo_escola_id" value="{{ item.quantitativo_escola_id }}">
         
             <input type="hidden" name="quantidade_contratar_{{ item.quantitativo_escola_id }}"
-                value="{{ item.quantidade_contratar }}">
+                value="{{ item.quantidade_contratar_br }}">
             {% endfor %}
         
             <button class="btn btn-success" type="submit"

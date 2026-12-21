@@ -13,6 +13,7 @@ from django.db.models import Sum, Max, Count
 from django.db import models
 from django.db import transaction, IntegrityError
 from django.core.exceptions import ValidationError
+from django.core import signing
 from django.utils import timezone
 
 from apps.cadastros.models import Escola, Fornecedor, Item
@@ -789,14 +790,17 @@ def montar_contratos_lote_por_selecao(pregao, post_data, escola_id=None, fornece
         item_original = dados["item"]
 
         campo_quantidade = f"lote_quantidade_{escola_id_item}_{fornecedor_id_item}_{quantitativo_id}"
-        quantidade_texto = (post_data.get(campo_quantidade) or "").strip().replace(",", ".")
+        quantidade_texto = (post_data.get(campo_quantidade) or "").strip()
 
         if not quantidade_texto:
             erros.append(f"Informe a quantidade do item {item_original['item'].nome_item}.")
             continue
 
         try:
-            quantidade = Decimal(quantidade_texto)
+            quantidade = converter_quantidade_contrato(
+                quantidade_texto,
+                formato_br=post_data.get("formato_quantidade") == "br",
+            )
         except InvalidOperation:
             erros.append(f"A quantidade informada para o item {item_original['item'].nome_item} é inválida.")
             continue
@@ -810,7 +814,7 @@ def montar_contratos_lote_por_selecao(pregao, post_data, escola_id=None, fornece
         if quantidade > saldo_disponivel:
             erros.append(
                 f"A quantidade do item {item_original['item'].nome_item} ultrapassa o saldo disponível. "
-                f"Saldo disponível: {saldo_disponivel}."
+                f"Saldo disponível: {formatar_quantidade_contrato_br(saldo_disponivel)}."
             )
             continue
 
@@ -5008,9 +5012,14 @@ def contratos_pregao(request, pregao_id):
                     "quantidade_escola": quantidade_escola,
                     "quantidade_ja_contratada": quantidade_ja_contratada,
                     "saldo_disponivel": saldo_opcao,
+                    "quantidade_escola_br": formatar_quantidade_contrato_br(quantidade_escola),
+                    "quantidade_ja_contratada_br": formatar_quantidade_contrato_br(quantidade_ja_contratada),
+                    "saldo_disponivel_br": formatar_quantidade_contrato_br(saldo_opcao),
                     "unidade": item.get_unidade_medida_display(),
                     "valor_unitario": valor_unitario,
                     "valor_total_disponivel_item": valor_total_disponivel_item,
+                    "valor_unitario_br": formatar_moeda_br(valor_unitario),
+                    "valor_total_disponivel_item_br": formatar_moeda_br(valor_total_disponivel_item),
                     "posicao_fornecedor": opcao["posicao_rotulo"],
                     "contratacao_substituta": opcao["contratacao_substituta"],
                 }
@@ -5029,11 +5038,16 @@ def contratos_pregao(request, pregao_id):
             key=lambda grupo: grupo["fornecedor"].razao_social,
         )
 
+        for grupo in fornecedores_lista:
+            grupo["valor_total_contrato_br"] = formatar_moeda_br(grupo["valor_total_contrato"])
+            grupo["total_itens_br"] = formatar_quantidade_contrato_br(len(grupo["itens"]))
+
         escolas_contratos.append(
             {
                 "escola": escola_grupo["escola"],
                 "fornecedores": fornecedores_lista,
                 "valor_total_escola": escola_grupo["valor_total_escola"],
+                "valor_total_escola_br": formatar_moeda_br(escola_grupo["valor_total_escola"]),
             }
         )
 
@@ -5050,6 +5064,10 @@ def contratos_pregao(request, pregao_id):
         .order_by("-criado_em")
     )
 
+    for contrato in contratos_gerados:
+        # Somente para exibição, não altera o valor salvo no banco.
+        contrato.valor_total_br = formatar_moeda_br(contrato.valor_total)
+
     return render(
         request,
         "documentos/contratos_pregao.html",
@@ -5061,6 +5079,10 @@ def contratos_pregao(request, pregao_id):
             "total_contratos": total_contratos,
             "total_itens_disponiveis": total_itens_disponiveis,
             "valor_total_geral": valor_total_geral_disponivel,
+            "valor_total_geral_br": formatar_moeda_br(valor_total_geral_disponivel),
+            "total_escolas_br": formatar_quantidade_contrato_br(len(escolas_contratos)),
+            "total_contratos_br": formatar_quantidade_contrato_br(total_contratos),
+            "total_itens_disponiveis_br": formatar_quantidade_contrato_br(total_itens_disponiveis),
             "contratos_gerados": contratos_gerados,
         },
     )
@@ -5179,10 +5201,11 @@ def previa_contrato(request, pregao_id, escola_id, fornecedor_id):
             erros.append(f"Informe a quantidade a contratar do item {item.nome_item}.")
             continue
 
-        quantidade_texto = quantidade_texto.replace(",", ".")
-
         try:
-            quantidade_contratar = Decimal(quantidade_texto)
+            quantidade_contratar = converter_quantidade_contrato(
+                quantidade_texto,
+                formato_br=request.POST.get("formato_quantidade") == "br",
+            )
         except InvalidOperation:
             erros.append(f"A quantidade informada para o item {item.nome_item} é inválida.")
             continue
@@ -5194,7 +5217,7 @@ def previa_contrato(request, pregao_id, escola_id, fornecedor_id):
         if quantidade_contratar > saldo_disponivel:
             erros.append(
                 f"A quantidade do item {item.nome_item} ultrapassa o saldo disponível. "
-                f"Saldo disponível: {saldo_disponivel}."
+                f"Saldo disponível: {formatar_quantidade_contrato_br(saldo_disponivel)}."
             )
             continue
 
@@ -5216,8 +5239,13 @@ def previa_contrato(request, pregao_id, escola_id, fornecedor_id):
                 "saldo_disponivel": saldo_disponivel,
                 "quantidade_contratar": quantidade_contratar,
                 "saldo_apos_contrato": saldo_disponivel - quantidade_contratar,
+                "saldo_disponivel_br": formatar_quantidade_contrato_br(saldo_disponivel),
+                "quantidade_contratar_br": formatar_quantidade_contrato_br(quantidade_contratar),
+                "saldo_apos_contrato_br": formatar_quantidade_contrato_br(saldo_disponivel - quantidade_contratar),
                 "valor_unitario": valor_unitario,
                 "valor_total_item": valor_total_item,
+                "valor_unitario_br": formatar_moeda_br(valor_unitario),
+                "valor_total_item_br": formatar_moeda_br(valor_total_item),
                 "posicao_fornecedor": dados_fornecedor["posicao_rotulo"],
                 "contratacao_substituta": dados_fornecedor["posicao_codigo"] in ["2", "3"],
             }
@@ -5247,6 +5275,7 @@ def previa_contrato(request, pregao_id, escola_id, fornecedor_id):
             "fornecedor": fornecedor,
             "itens_contrato": itens_contrato,
             "valor_total_contrato": valor_total_contrato,
+            "valor_total_contrato_br": formatar_moeda_br(valor_total_contrato),
         },
     )
 
@@ -5418,10 +5447,11 @@ def registrar_contrato(request, pregao_id, escola_id, fornecedor_id):
             erros.append(f"Informe a quantidade do item {item.nome_item}.")
             continue
 
-        quantidade_texto = quantidade_texto.replace(",", ".")
-
         try:
-            quantidade_contratar = Decimal(quantidade_texto)
+            quantidade_contratar = converter_quantidade_contrato(
+                quantidade_texto,
+                formato_br=request.POST.get("formato_quantidade") == "br",
+            )
         except InvalidOperation:
             erros.append(f"Quantidade inválida para o item {item.nome_item}.")
             continue
@@ -5433,7 +5463,7 @@ def registrar_contrato(request, pregao_id, escola_id, fornecedor_id):
         if quantidade_contratar > saldo_disponivel:
             erros.append(
                 f"O item {item.nome_item} não possui saldo suficiente. "
-                f"Saldo disponível: {saldo_disponivel}."
+                f"Saldo disponível: {formatar_quantidade_contrato_br(saldo_disponivel)}."
             )
             continue
 
@@ -5531,6 +5561,36 @@ def formatar_decimal_br(valor):
 
     return texto
 
+
+
+def formatar_quantidade_contrato_br(valor):
+    """Formata inteiros sem casas decimais e preserva frações reais, se houver."""
+    if valor is None:
+        return ""
+
+    inteiro, _, fracao = f"{Decimal(valor):,f}".partition(".")
+    inteiro = inteiro.replace(",", ".")
+    fracao = fracao.rstrip("0")
+    return f"{inteiro},{fracao}" if fracao else inteiro
+
+
+def converter_quantidade_contrato(valor, formato_br=False):
+    """Lê as quantidades exibidas nas telas de contratos sem confundir milhares."""
+    texto = str(valor or "").strip()
+    if formato_br:
+        # Padrão brasileiro: 1442 ou 1.442; vírgula apenas para frações.
+        if not re.fullmatch(r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+)(?:,[0-9]+)?", texto):
+            raise InvalidOperation
+        texto = texto.replace(".", "").replace(",", ".")
+    else:
+        # Formulários antigos ainda abertos enviavam números sem agrupamento,
+        # possivelmente com ponto decimal. Não reinterpretar esses dados.
+        texto = texto.replace(",", ".")
+
+    quantidade = Decimal(texto)
+    if not quantidade.is_finite():
+        raise InvalidOperation
+    return quantidade
 
 
 def converter_decimal_brasileiro(valor):
@@ -6784,6 +6844,315 @@ def contratos_chamada_publica(request):
     )
 
 
+def _chamada_formatar_base_contratos(dados):
+    """Formata apenas os dados de exibição, preservando Decimal nos cálculos."""
+    for escola_grupo in dados["escolas_contratos"]:
+        escola_grupo["valor_total_escola_br"] = formatar_moeda_br(
+            escola_grupo["valor_total_escola"]
+        )
+        for grupo in escola_grupo["fornecedores"]:
+            grupo["valor_total_contrato_br"] = formatar_moeda_br(
+                grupo["valor_total_contrato"]
+            )
+            grupo["total_itens_br"] = formatar_quantidade_contrato_br(
+                len(grupo["itens"])
+            )
+            origens = {item["origem_tipo"] for item in grupo["itens"]}
+            grupo["origem_resumo"] = (
+                "Principal e Cadastro Reserva"
+                if origens == {"principal", "reserva"}
+                else "Cadastro Reserva" if "reserva" in origens
+                else "Adjudicação principal"
+            )
+            grupo["documento_fornecedor"] = obter_cpf_cnpj_fornecedor_chamada(
+                grupo["fornecedor"]
+            )
+            grupo["representante_fornecedor"] = obter_representante_fornecedor_chamada(
+                grupo["fornecedor"]
+            )
+            grupo["cpf_representante_fornecedor"] = obter_cpf_representante_fornecedor_chamada(
+                grupo["fornecedor"]
+            )
+            for item in grupo["itens"]:
+                for campo in ("saldo_escola", "saldo_resultado", "quantidade_contratar"):
+                    item[f"{campo}_br"] = formatar_quantidade_contrato_br(item[campo])
+                for campo in ("valor_unitario", "valor_total_item"):
+                    item[f"{campo}_br"] = formatar_moeda_br(item[campo])
+
+    dados["total_escolas_br"] = formatar_quantidade_contrato_br(len(dados["escolas_contratos"]))
+    dados["total_contratos_br"] = formatar_quantidade_contrato_br(dados["total_contratos"])
+    dados["total_itens_br"] = formatar_quantidade_contrato_br(dados["total_itens"])
+    dados["valor_total_geral_br"] = formatar_moeda_br(dados["valor_total_geral"])
+    return dados
+
+
+def _chamada_validar_itens_contrato(pregao, escola, fornecedor, selecionados, obter_campo, formato_br):
+    """
+    Uma única validação para prévia e registro definitivo. Mantém as
+    adjudicações principais e de reserva vinculadas aos registros de origem.
+    Não grava no banco nem altera o estado do cadastro reserva.
+    """
+    itens = []
+    erros = []
+    chaves_selecionadas = set()
+    quantidade_por_quantitativo = defaultdict(Decimal)
+    quantidade_por_origem = defaultdict(Decimal)
+    saldos_escola = {}
+    saldos_origem = {}
+
+    if not selecionados:
+        return [], ["Selecione pelo menos um item para gerar o contrato."]
+
+    for selecionado in selecionados:
+        partes = str(selecionado or "").split("|")
+        if len(partes) == 2:
+            # Compatibilidade com páginas abertas antes da atualização.
+            origem_tipo = "principal"
+            origem_id, quantitativo_id = partes
+        elif len(partes) == 3:
+            origem_tipo, origem_id, quantitativo_id = partes
+        else:
+            erros.append("Um dos itens selecionados possui identificação inválida.")
+            continue
+
+        if (
+            origem_tipo not in ("principal", "reserva")
+            or not re.fullmatch(r"[1-9][0-9]*", origem_id)
+            or not re.fullmatch(r"[1-9][0-9]*", quantitativo_id)
+        ):
+            erros.append("Um dos itens selecionados possui identificação inválida.")
+            continue
+
+        chave = f"{origem_tipo}|{origem_id}|{quantitativo_id}"
+        if chave in chaves_selecionadas:
+            erros.append("Um dos itens foi selecionado mais de uma vez.")
+            continue
+        chaves_selecionadas.add(chave)
+
+        adjudicacao_reserva = None
+        classificacao_reserva = None
+        try:
+            if origem_tipo == "principal":
+                resultado = get_object_or_404(
+                    ResultadoChamadaPublicaItem.objects.select_related(
+                        "pregao", "fornecedor", "item", "projeto_item"
+                    ),
+                    id=origem_id,
+                    pregao=pregao,
+                    fornecedor=fornecedor,
+                    status=ResultadoChamadaPublicaItem.STATUS_REGISTRADO,
+                )
+                item_origem = resultado.item
+                marca = resultado.projeto_item.marca or ""
+                valor_unitario = resultado.valor_unitario
+                saldo_origem = obter_saldo_resultado_chamada_para_contrato(resultado)
+            else:
+                adjudicacao_reserva = get_object_or_404(
+                    AdjudicacaoReservaChamadaPublica.objects.select_related(
+                        "pregao", "fornecedor_reserva", "item", "escola", "cadastro_reserva"
+                    ),
+                    id=origem_id,
+                    pregao=pregao,
+                    fornecedor_reserva=fornecedor,
+                    escola=escola,
+                    status=AdjudicacaoReservaChamadaPublica.STATUS_REGISTRADO,
+                )
+                item_origem = adjudicacao_reserva.item
+                marca = adjudicacao_reserva.marca or ""
+                valor_unitario = adjudicacao_reserva.valor_unitario
+                saldo_origem = obter_saldo_adjudicacao_reserva_para_contrato(adjudicacao_reserva)
+                classificacao_reserva = adjudicacao_reserva.cadastro_reserva.ordem_classificacao
+
+            quantitativo = get_object_or_404(
+                QuantitativoEscola.objects.select_related("item", "escola"),
+                id=quantitativo_id,
+                pregao=pregao,
+                escola=escola,
+                item=item_origem,
+            )
+        except Http404:
+            erros.append(
+                "Um dos itens selecionados não está mais disponível para esta "
+                "Chamada Pública, escola e fornecedor. Atualize a seleção."
+            )
+            continue
+
+        campo_quantidade = f"quantidade_{origem_tipo}_{origem_id}_{quantitativo_id}"
+        quantidade_texto = (obter_campo(campo_quantidade) or "").strip()
+        if not quantidade_texto and origem_tipo == "principal":
+            quantidade_texto = (
+                obter_campo(f"quantidade_{origem_id}_{quantitativo_id}") or ""
+            ).strip()
+
+        if not quantidade_texto:
+            erros.append(f"Informe a quantidade do item {item_origem.nome_item}.")
+            continue
+        try:
+            if formato_br:
+                quantidade = converter_quantidade_contrato(quantidade_texto, formato_br=True)
+            else:
+                # A tela anterior da Chamada já enviava milhares com ponto.
+                quantidade = converter_decimal_brasileiro(quantidade_texto)
+                if not quantidade.is_finite():
+                    raise InvalidOperation
+        except (InvalidOperation, ValueError):
+            erros.append(f"A quantidade do item {item_origem.nome_item} é inválida.")
+            continue
+
+        if quantidade <= 0:
+            erros.append(f"A quantidade do item {item_origem.nome_item} deve ser maior que zero.")
+            continue
+
+        chave_origem = (origem_tipo, origem_id)
+        saldo_escola = saldos_escola.setdefault(
+            quantitativo.id, obter_saldo_quantitativo_escola_chamada(quantitativo)
+        )
+        saldo_origem = saldos_origem.setdefault(chave_origem, saldo_origem)
+        saldo_disponivel = max(
+            Decimal("0"),
+            min(
+                saldo_escola - quantidade_por_quantitativo[quantitativo.id],
+                saldo_origem - quantidade_por_origem[chave_origem],
+            ),
+        )
+
+        if quantidade > saldo_disponivel:
+            erros.append(
+                f"A quantidade do item {item_origem.nome_item} ultrapassa o saldo "
+                f"disponível. Saldo disponível: {formatar_quantidade_contrato_br(saldo_disponivel)}."
+            )
+            continue
+
+        # O DecimalField de quantidade aceita até três casas. Não deixar o
+        # banco arredondar uma quantidade diferente da que foi conferida.
+        if quantidade != quantidade.quantize(Decimal("0.001")):
+            erros.append(
+                f"A quantidade do item {item_origem.nome_item} deve ter no máximo três casas decimais."
+            )
+            continue
+
+        quantidade_por_quantitativo[quantitativo.id] += quantidade
+        quantidade_por_origem[chave_origem] += quantidade
+        itens.append({
+            "chave": chave,
+            "campo_quantidade": campo_quantidade,
+            "origem_tipo": origem_tipo,
+            "origem_id": origem_id,
+            "chave_origem": chave_origem,
+            "quantitativo": quantitativo,
+            "item": item_origem,
+            "marca": marca,
+            "unidade": item_origem.get_unidade_medida_display(),
+            "quantidade": quantidade,
+            "saldo_escola": saldo_escola,
+            "saldo_origem": saldo_origem,
+            "saldo_disponivel": saldo_disponivel,
+            "valor_unitario": valor_unitario,
+            "valor_total": quantidade * valor_unitario,
+            "adjudicacao_reserva": adjudicacao_reserva,
+            "classificacao_reserva": classificacao_reserva,
+        })
+
+    for item in itens:
+        item["saldo_apos_contrato"] = max(
+            Decimal("0"),
+            min(
+                item["saldo_escola"] - quantidade_por_quantitativo[item["quantitativo"].id],
+                item["saldo_origem"] - quantidade_por_origem[item["chave_origem"]],
+            ),
+        )
+        for campo in ("quantidade", "saldo_escola", "saldo_origem", "saldo_disponivel", "saldo_apos_contrato"):
+            item[f"{campo}_br"] = formatar_quantidade_contrato_br(item[campo])
+        for campo in ("valor_unitario", "valor_total"):
+            item[f"{campo}_br"] = formatar_moeda_br(item[campo])
+
+    return itens, erros
+
+
+def _chamada_snapshot_previa_contrato(pregao, escola, fornecedor, usuario, itens):
+    """Dados conferidos pelo usuário, assinados para a confirmação definitiva."""
+    return {
+        "pregao_id": str(pregao.id),
+        "escola_id": str(escola.id),
+        "fornecedor_id": str(fornecedor.id),
+        "usuario_id": str(usuario.pk),
+        "itens": [
+            {
+                "chave": item["chave"],
+                "campo_quantidade": item["campo_quantidade"],
+                "quantidade": item["quantidade_br"],
+                "valor_unitario": item["valor_unitario_br"],
+                "marca": item["marca"],
+                "unidade": item["unidade"],
+                "saldo_escola": item["saldo_escola_br"],
+                "saldo_origem": item["saldo_origem_br"],
+                "saldo_apos_contrato": item["saldo_apos_contrato_br"],
+            }
+            for item in itens
+        ],
+    }
+
+
+def _chamada_renderizar_previa_contrato(request, pregao, escola, fornecedor, itens):
+    dados = _chamada_snapshot_previa_contrato(pregao, escola, fornecedor, request.user, itens)
+    token = signing.dumps(dados, salt="documentos.previa_contrato_chamada_publica", compress=True)
+    valor_total = sum((item["valor_total"] for item in itens), Decimal("0"))
+
+    return render(
+        request,
+        "documentos/previa_contrato_chamada_publica.html",
+        {
+            "pregao": pregao,
+            "escola": escola,
+            "fornecedor": fornecedor,
+            "documento_fornecedor": obter_cpf_cnpj_fornecedor_chamada(fornecedor),
+            "representante_fornecedor": obter_representante_fornecedor_chamada(fornecedor),
+            "cpf_representante_fornecedor": obter_cpf_representante_fornecedor_chamada(fornecedor),
+            "itens_contrato": itens,
+            "valor_total_contrato_br": formatar_moeda_br(valor_total),
+            "previa_token": token,
+        },
+    )
+
+
+def _chamada_registrar_contrato_conferido(pregao, escola, fornecedor, itens):
+    """Registra todos os itens de uma vez, dentro de uma transação."""
+    valor_total_contrato = sum((item["valor_total"] for item in itens), Decimal("0"))
+    numero_sequencial, ano_contrato, numero_contrato = gerar_numero_contrato_por_escola_ano(
+        escola, pregao.ano
+    )
+    contrato = ContratoGerado.objects.create(
+        pregao=pregao,
+        escola=escola,
+        fornecedor=fornecedor,
+        numero_contrato=numero_contrato,
+        numero_sequencial=numero_sequencial,
+        ano_contrato=ano_contrato,
+        valor_total=valor_total_contrato,
+        status=ContratoGerado.STATUS_GERADO,
+    )
+    cadastros_reserva_afetados = set()
+    for item in itens:
+        ContratoItemGerado.objects.create(
+            contrato=contrato,
+            quantitativo_escola=item["quantitativo"],
+            item=item["item"],
+            marca=item["marca"],
+            unidade=item["unidade"],
+            quantidade_contratada=item["quantidade"],
+            valor_unitario=item["valor_unitario"],
+            valor_total=item["valor_total"],
+            adjudicacao_reserva=item["adjudicacao_reserva"],
+        )
+        if item["adjudicacao_reserva"] is not None:
+            cadastros_reserva_afetados.add(item["adjudicacao_reserva"].cadastro_reserva_id)
+
+    for cadastro_id in sorted(cadastros_reserva_afetados):
+        cadastro_reserva = CadastroReservaChamadaPublica.objects.select_for_update().get(pk=cadastro_id)
+        sincronizar_status_cadastro_reserva_pos_contrato(cadastro_reserva)
+    return contrato
+
+
 @login_required
 def contratos_chamada_publica_pregao(request, pregao_id):
     if usuario_eh_consulta_escola(request):
@@ -6792,267 +7161,109 @@ def contratos_chamada_publica_pregao(request, pregao_id):
 
     pregao = get_object_or_404(Pregao, id=pregao_id, tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
 
+    def voltar_base():
+        return redirect("documentos:contratos_chamada_publica_pregao", pregao_id=pregao.id)
+
+    def mostrar_erros(erros):
+        for erro in erros:
+            messages.error(request, erro)
+        return voltar_base()
+
     if request.method == "POST":
-        selecionados = request.POST.getlist("selecionar_item")
-
-        if not selecionados:
-            messages.error(request, "Selecione pelo menos um item para gerar o contrato.")
-            return redirect("documentos:contratos_chamada_publica_pregao", pregao_id=pregao.id)
-
-        escola_id = request.POST.get("escola_id")
-        fornecedor_id = request.POST.get("fornecedor_id")
-
-        escola = get_object_or_404(Escola, id=escola_id)
-        fornecedor = get_object_or_404(Fornecedor, id=fornecedor_id)
-
-        itens_para_salvar = []
-        erros = []
-        quantidade_selecionada_por_quantitativo = defaultdict(Decimal)
-        cadastros_reserva_afetados = set()
-
-        with transaction.atomic():
-            for selecionado in selecionados:
-                partes = str(selecionado or "").split("|")
-
-                # Compatibilidade com a tela anterior:
-                # resultado_id|quantitativo_id = adjudicação principal.
-                if len(partes) == 2:
-                    origem_tipo = "principal"
-                    origem_id, quantitativo_id = partes
-                elif len(partes) == 3:
-                    origem_tipo, origem_id, quantitativo_id = partes
-                else:
-                    erros.append("Um dos itens selecionados possui identificação inválida.")
-                    continue
-
-                if origem_tipo not in ["principal", "reserva"]:
-                    erros.append("Um dos itens selecionados possui origem inválida.")
-                    continue
-
-                adjudicacao_reserva = None
-
-                if origem_tipo == "principal":
-                    resultado = get_object_or_404(
-                        ResultadoChamadaPublicaItem.objects.select_related(
-                            "pregao",
-                            "fornecedor",
-                            "item",
-                            "projeto_item",
-                        ),
-                        id=origem_id,
-                        pregao=pregao,
-                        fornecedor=fornecedor,
-                        status=ResultadoChamadaPublicaItem.STATUS_REGISTRADO,
-                    )
-
-                    item_origem = resultado.item
-                    marca = resultado.projeto_item.marca or ""
-                    valor_unitario = resultado.valor_unitario
-                    saldo_origem = obter_saldo_resultado_chamada_para_contrato(
-                        resultado
-                    )
-                else:
-                    adjudicacao_reserva = get_object_or_404(
-                        AdjudicacaoReservaChamadaPublica.objects.select_related(
-                            "pregao",
-                            "fornecedor_reserva",
-                            "item",
-                            "escola",
-                            "cadastro_reserva",
-                        ),
-                        id=origem_id,
-                        pregao=pregao,
-                        fornecedor_reserva=fornecedor,
-                        escola=escola,
-                        status=AdjudicacaoReservaChamadaPublica.STATUS_REGISTRADO,
-                    )
-
-                    item_origem = adjudicacao_reserva.item
-                    marca = adjudicacao_reserva.marca or ""
-                    valor_unitario = adjudicacao_reserva.valor_unitario
-                    saldo_origem = obter_saldo_adjudicacao_reserva_para_contrato(
-                        adjudicacao_reserva
-                    )
-
-                quantitativo = get_object_or_404(
-                    QuantitativoEscola.objects.select_related("item", "escola"),
-                    id=quantitativo_id,
-                    pregao=pregao,
-                    escola=escola,
-                    item=item_origem,
+        if request.POST.get("etapa") == "confirmar":
+            # A confirmação não aceita preços, quantidades ou origens soltas
+            # vindas do navegador: recupera a seleção da prévia assinada.
+            try:
+                previa = signing.loads(
+                    request.POST.get("previa_token", ""),
+                    salt="documentos.previa_contrato_chamada_publica",
+                    max_age=3600,
                 )
-
-                campo_quantidade = (
-                    f"quantidade_{origem_tipo}_{origem_id}_{quantitativo_id}"
-                )
-                quantidade_texto = (request.POST.get(campo_quantidade) or "").strip()
-
-                # Compatibilidade com o nome antigo da quantidade principal.
                 if (
-                    not quantidade_texto
-                    and origem_tipo == "principal"
+                    previa["pregao_id"] != str(pregao.id)
+                    or previa["usuario_id"] != str(request.user.pk)
                 ):
-                    quantidade_texto = (
-                        request.POST.get(
-                            f"quantidade_{origem_id}_{quantitativo_id}",
+                    raise signing.BadSignature
+                selecionados = [item["chave"] for item in previa["itens"]]
+                quantidades = {
+                    item["campo_quantidade"]: item["quantidade"]
+                    for item in previa["itens"]
+                }
+            except (signing.BadSignature, KeyError, TypeError, ValueError):
+                return mostrar_erros(["A prévia do contrato é inválida ou expirou. Gere uma nova prévia."])
+
+            try:
+                with transaction.atomic():
+                    # Serializa este fluxo por certame e escola antes de
+                    # consultar os saldos e obter a numeração do contrato.
+                    pregao = get_object_or_404(
+                        Pregao.objects.select_for_update(),
+                        pk=pregao.id,
+                        tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA,
+                    )
+                    escola = get_object_or_404(
+                        Escola.objects.select_for_update(), pk=previa["escola_id"]
+                    )
+                    fornecedor = get_object_or_404(Fornecedor, pk=previa["fornecedor_id"])
+                    itens, erros = _chamada_validar_itens_contrato(
+                        pregao, escola, fornecedor, selecionados, quantidades.get, True
+                    )
+                    if erros or not itens:
+                        return mostrar_erros(erros or ["Nenhum item válido foi selecionado."])
+
+                    dados_atuais = _chamada_snapshot_previa_contrato(
+                        pregao, escola, fornecedor, request.user, itens
+                    )
+                    if dados_atuais != previa:
+                        messages.warning(
+                            request,
+                            "Os dados ou saldos foram alterados após a prévia. Confira os valores atualizados antes de confirmar novamente.",
                         )
-                        or ""
-                    ).strip()
+                        return _chamada_renderizar_previa_contrato(request, pregao, escola, fornecedor, itens)
 
-                if not quantidade_texto:
-                    erros.append(
-                        f"Informe a quantidade do item {item_origem.nome_item}."
-                    )
-                    continue
+                    _chamada_registrar_contrato_conferido(pregao, escola, fornecedor, itens)
+            except Http404:
+                return mostrar_erros(["A escola, o fornecedor ou a Chamada Pública não está mais disponível."])
+            except IntegrityError:
+                logger.exception("Erro ao registrar contrato da Chamada Pública %s", pregao_id)
+                return mostrar_erros(["O contrato não pôde ser registrado. Atualize a seleção e tente novamente."])
 
-                try:
-                    quantidade = converter_decimal_brasileiro(quantidade_texto)
-                except InvalidOperation:
-                    erros.append(
-                        f"A quantidade do item {item_origem.nome_item} é inválida."
-                    )
-                    continue
+            messages.success(request, "Contrato da Chamada Pública gerado com sucesso.")
+            return redirect("documentos:contratos_gerados")
 
-                if quantidade <= 0:
-                    erros.append(
-                        f"A quantidade do item {item_origem.nome_item} deve ser maior que zero."
-                    )
-                    continue
+        # O POST inicial (inclusive de uma página antiga ainda aberta)
+        # apenas gera a prévia. A numeração e o registro ocorrem na confirmação.
+        selecionados = request.POST.getlist("selecionar_item")
+        if not selecionados:
+            return mostrar_erros(["Selecione pelo menos um item para gerar a prévia do contrato."])
+        escola_id = request.POST.get("escola_id", "")
+        fornecedor_id = request.POST.get("fornecedor_id", "")
+        if not re.fullmatch(r"[1-9][0-9]*", escola_id) or not re.fullmatch(r"[1-9][0-9]*", fornecedor_id):
+            return mostrar_erros(["A escola ou o fornecedor selecionado é inválido."])
+        try:
+            escola = get_object_or_404(Escola, id=escola_id)
+            fornecedor = get_object_or_404(Fornecedor, id=fornecedor_id)
+        except Http404:
+            return mostrar_erros(["A escola ou o fornecedor selecionado não está mais disponível."])
 
-                saldo_escola = obter_saldo_quantitativo_escola_chamada(
-                    quantitativo
-                )
-                saldo_escola_restante_no_post = (
-                    saldo_escola
-                    - quantidade_selecionada_por_quantitativo[quantitativo.id]
-                )
-
-                if saldo_escola_restante_no_post < 0:
-                    saldo_escola_restante_no_post = Decimal("0")
-
-                saldo_disponivel = min(
-                    saldo_escola_restante_no_post,
-                    saldo_origem,
-                )
-
-                if quantidade > saldo_disponivel:
-                    erros.append(
-                        f"A quantidade do item {item_origem.nome_item} ultrapassa "
-                        f"o saldo disponível. Saldo disponível: "
-                        f"{formatar_decimal_br(saldo_disponivel)}."
-                    )
-                    continue
-
-                quantidade_selecionada_por_quantitativo[
-                    quantitativo.id
-                ] += quantidade
-
-                itens_para_salvar.append(
-                    {
-                        "quantitativo": quantitativo,
-                        "item": item_origem,
-                        "marca": marca,
-                        "unidade": item_origem.get_unidade_medida_display(),
-                        "quantidade": quantidade,
-                        "valor_unitario": valor_unitario,
-                        "valor_total": quantidade * valor_unitario,
-                        "adjudicacao_reserva": adjudicacao_reserva,
-                    }
-                )
-
-                if adjudicacao_reserva is not None:
-                    cadastros_reserva_afetados.add(
-                        adjudicacao_reserva.cadastro_reserva_id
-                    )
-
-            if erros:
-                for erro in erros:
-                    messages.error(request, erro)
-
-                return redirect(
-                    "documentos:contratos_chamada_publica_pregao",
-                    pregao_id=pregao.id,
-                )
-
-            if not itens_para_salvar:
-                messages.error(
-                    request,
-                    "Nenhum item válido foi selecionado para gerar contrato.",
-                )
-                return redirect(
-                    "documentos:contratos_chamada_publica_pregao",
-                    pregao_id=pregao.id,
-                )
-
-            valor_total_contrato = sum(
-                (item["valor_total"] for item in itens_para_salvar),
-                Decimal("0"),
-            )
-
-            numero_sequencial, ano_contrato, numero_contrato = (
-                gerar_numero_contrato_por_escola_ano(
-                    escola,
-                    pregao.ano,
-                )
-            )
-
-            contrato = ContratoGerado.objects.create(
-                pregao=pregao,
-                escola=escola,
-                fornecedor=fornecedor,
-                numero_contrato=numero_contrato,
-                numero_sequencial=numero_sequencial,
-                ano_contrato=ano_contrato,
-                valor_total=valor_total_contrato,
-                status=ContratoGerado.STATUS_GERADO,
-            )
-
-            for item in itens_para_salvar:
-                ContratoItemGerado.objects.create(
-                    contrato=contrato,
-                    quantitativo_escola=item["quantitativo"],
-                    item=item["item"],
-                    marca=item["marca"],
-                    unidade=item["unidade"],
-                    quantidade_contratada=item["quantidade"],
-                    valor_unitario=item["valor_unitario"],
-                    valor_total=item["valor_total"],
-                    adjudicacao_reserva=item["adjudicacao_reserva"],
-                )
-
-            for cadastro_id in cadastros_reserva_afetados:
-                cadastro_reserva = (
-                    CadastroReservaChamadaPublica.objects.select_for_update()
-                    .get(pk=cadastro_id)
-                )
-                sincronizar_status_cadastro_reserva_pos_contrato(
-                    cadastro_reserva
-                )
-
-        messages.success(
-            request,
-            "Contrato da Chamada Pública gerado com sucesso.",
+        itens, erros = _chamada_validar_itens_contrato(
+            pregao, escola, fornecedor, selecionados, request.POST.get,
+            request.POST.get("formato_quantidade") == "br",
         )
-        return redirect("documentos:contratos_gerados")
+        if erros or not itens:
+            return mostrar_erros(erros or ["Nenhum item válido foi selecionado."])
+
+        return _chamada_renderizar_previa_contrato(request, pregao, escola, fornecedor, itens)
 
     chamadas = (
         Pregao.objects.filter(tipo_certame=Pregao.TIPO_CHAMADA_PUBLICA)
         .order_by("-ano", "-numero")
     )
-
-    dados = montar_contratos_chamada_publica_possiveis(pregao)
-
+    dados = _chamada_formatar_base_contratos(montar_contratos_chamada_publica_possiveis(pregao))
     return render(
         request,
         "documentos/contratos_chamada_publica.html",
-        {
-            "chamadas": chamadas,
-            "pregao": pregao,
-            "escolas_contratos": dados["escolas_contratos"],
-            "total_contratos": dados["total_contratos"],
-            "total_itens": dados["total_itens"],
-            "valor_total_geral": dados["valor_total_geral"],
-        },
+        {"chamadas": chamadas, "pregao": pregao, **dados},
     )
 
 
