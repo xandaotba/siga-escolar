@@ -15291,18 +15291,86 @@ def _chamada_dados_homologacao(pregao):
     }
 
 
-def _chamada_lista_fornecedores_homologacao(fornecedores):
-    partes = []
+def _chamada_inserir_fornecedores_extrato_homologacao(documento, fornecedores):
+    """Preenche separadamente as duas listas numeradas do modelo de extrato."""
+    paragrafos_resumo = []
+    paragrafos_detalhe = []
+    for paragrafo in documento.paragraphs:
+        if "[NOME DO FORNECEDOR]" not in paragrafo.text:
+            continue
+        if "[CNPJ DO FORNECEDOR]" in paragrafo.text:
+            paragrafos_detalhe.append(paragrafo)
+        else:
+            paragrafos_resumo.append(paragrafo)
 
-    for indice, item in enumerate(fornecedores):
-        fornecedor = item["fornecedor"]
-        valor_total = item["valor_total"]
-        partes.append(
-            f"{_extrato_rotulo_lista(indice)}) "
-            f"{fornecedor.razao_social}, {formatar_moeda_br(valor_total)}"
+    if len(paragrafos_resumo) != 1 or len(paragrafos_detalhe) != 1:
+        raise ValueError(
+            "O modelo do Extrato de Homologação deve conter uma linha-base "
+            "na lista de vencedores e uma na lista detalhada de fornecedores."
         )
 
-    return "; ".join(partes) + ";"
+    if not fornecedores:
+        raise ValueError(
+            "Não existem fornecedores adjudicados registrados nesta Chamada Pública."
+        )
+
+    # Cada lista conserva sua numeração nativa, estilos e recuos. A segunda
+    # lista reinicia sua própria numeração, conforme o modelo oficial.
+    for paragrafo_base, detalhado in (
+        (paragrafos_resumo[0], False),
+        (paragrafos_detalhe[0], True),
+    ):
+        elemento_base = deepcopy(paragrafo_base._p)
+        anterior = paragrafo_base
+
+        for indice, item in enumerate(fornecedores):
+            fornecedor = item["fornecedor"]
+            nome = (fornecedor.razao_social or "").strip()
+            cpf_cnpj = (_fornecedor_cpf_cnpj_chamada(fornecedor) or "").strip()
+            if not nome or not cpf_cnpj:
+                raise ValueError(
+                    f"Confira o nome e o CPF/CNPJ do fornecedor {nome or fornecedor.id} "
+                    "antes de gerar o Extrato de Homologação."
+                )
+
+            if indice == 0:
+                paragrafo = paragrafo_base
+            else:
+                elemento = deepcopy(elemento_base)
+                elemento.attrib.pop(qn("w14:paraId"), None)
+                elemento.attrib.pop(qn("w14:textId"), None)
+                anterior._p.addnext(elemento)
+                paragrafo = Paragraph(elemento, paragrafo_base._parent)
+
+            valor_total = item["valor_total"] or Decimal("0.00")
+            substituicoes = {
+                "[NOME DO FORNECEDOR]": nome,
+                "[VALOR TOTAL ADJUDICADO]": _extrato_valor_sem_cifrao(valor_total),
+            }
+            if detalhado:
+                tipo_documento = (
+                    "CPF"
+                    if len(re.sub(r"\D", "", cpf_cnpj)) == 11
+                    or getattr(fornecedor, "tipo_fornecedor_chamada", "")
+                    == getattr(Fornecedor, "TIPO_INDIVIDUAL", "individual")
+                    else "CNPJ"
+                )
+                substituicoes.update({
+                    "CNPJ: [CNPJ DO FORNECEDOR]": f"{tipo_documento}: {cpf_cnpj}",
+                    "[VALOR TOTAL POR EXTENDO]": valor_por_extenso(valor_total),
+                })
+
+            for chave, valor in substituicoes.items():
+                if not _homologacao_substituir_preservando_runs(paragrafo, chave, valor):
+                    raise ValueError(
+                        f"O modelo do Extrato de Homologação não contém o campo {chave}."
+                    )
+
+            paragrafo.paragraph_format.keep_together = True
+            anterior = paragrafo
+
+    # O último item da lista detalhada é a âncora do bloco de fechamento.
+    return anterior
 
 
 def montar_extrato_homologacao_chamada_publica_word(pregao):
@@ -15317,45 +15385,61 @@ def montar_extrato_homologacao_chamada_publica_word(pregao):
         )
 
     nome_ordenador = (pregao.nome_ordenador_despesas or "").strip()
-    rg_ordenador = (pregao.rg_ordenador_despesas or "").strip()
     cpf_ordenador = (pregao.cpf_ordenador_despesas or "").strip()
 
-    if not nome_ordenador or not rg_ordenador or not cpf_ordenador:
+    # O novo modelo não utiliza o RG; a matrícula é o texto fixo do modelo.
+    if not nome_ordenador or not cpf_ordenador:
         raise ValueError(
-            "Cadastre Nome, RG e CPF do Ordenador de Despesas neste certame "
+            "Cadastre Nome e CPF do Ordenador de Despesas neste certame "
             "antes de gerar o Extrato de Homologação."
+        )
+
+    if not pregao.data_pregao:
+        raise ValueError(
+            "Cadastre a data da Chamada Pública antes de gerar o Extrato de Homologação."
         )
 
     dados = _chamada_dados_homologacao(pregao)
     municipios = list(pregao.municipios.all().order_by("nome"))
     texto_municipios = _chamada_texto_municipios(pregao)
 
-    trecho_atendimento = (
-        f"ao município de {texto_municipios}"
-        if len(municipios) == 1
-        else f"aos municípios de {texto_municipios}"
-    )
-
     documento = Document(caminho_modelo)
+
+    ultimo_detalhe = _chamada_inserir_fornecedores_extrato_homologacao(
+        documento,
+        dados["fornecedores"],
+    )
 
     substituicoes = {
         "[N° DA CHAMADA]": str(pregao.numero or ""),
         "[ANO DA CHAMADA]": str(pregao.ano or ""),
-        "para atender o município de [Municípios da Chamada]/MT":
-            f"para atender {trecho_atendimento}",
         "[Municípios da Chamada]/MT": texto_municipios,
-        "[Municípios da Chamada]": texto_municipios,
-        "a) [NOME DO FORNECEDOR], R$ [VALOR TOTAL ADJUDICADO];":
-            _chamada_lista_fornecedores_homologacao(dados["fornecedores"]),
         "[NOME ORDENADOR DESPESAS]": nome_ordenador,
         "[VALOR TOTAL FORNECEDORES]": _extrato_valor_sem_cifrao(dados["valor_total"]),
-        "[VALOR TOTAL POR EXTENDO]": valor_por_extenso(dados["valor_total"]).upper(),
-        "[RG ORDENADOR DESPESAS]": rg_ordenador,
+        "[VALOR TOTAL FORNECEDORES POR EXTENDO]": valor_por_extenso(dados["valor_total"]),
         "[CPF ORDENADOR DESPESAS]": cpf_ordenador,
-        "[Data da Chamada por Extenso]":
-            data_por_extenso(pregao.data_pregao) if pregao.data_pregao else "",
-        "SINOP/MT/2026": f"SINOP/MT/{pregao.ano}",
+        "[Data da Chamada por Extenso]": data_por_extenso(pregao.data_pregao),
     }
+    if len(municipios) > 1:
+        substituicoes["para atendimento ao município de"] = "para atendimento aos municípios de"
+
+    # Mantém os títulos das listas junto aos primeiros registros e a data
+    # e o total junto à assinatura e ao último item, sem limite de fornecedores.
+    bloco_assinatura = False
+    for paragrafo in documento.paragraphs:
+        texto = paragrafo.text.strip()
+        if texto == "Foram declarados vencedores os seguintes fornecedores:" or texto == "Fornecedores:":
+            paragrafo.paragraph_format.keep_with_next = True
+        if texto.startswith("Valor Total:"):
+            paragrafo.paragraph_format.keep_together = True
+        if paragrafo._p is ultimo_detalhe._p:
+            bloco_assinatura = True
+        if bloco_assinatura:
+            paragrafo.paragraph_format.keep_together = True
+            if texto.casefold() == "ordenador de despesas":
+                bloco_assinatura = False
+            else:
+                paragrafo.paragraph_format.keep_with_next = True
 
     _chamada_substituir_documento_preservando_runs(documento, substituicoes)
     _chamada_normalizar_cor_preta(documento)
