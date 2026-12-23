@@ -97,7 +97,7 @@
         </p>
 
         {% if somente_leitura %}
-        <div class="alert alert-warning">Pregão finalizado: as médias de preços, o percentual de alerta e a data da pesquisa estão disponíveis somente para consulta.</div>
+        <div class="alert alert-warning">Pregão finalizado: é possível alterar a data da pesquisa de preços. As médias de preços e o percentual de alerta permanecem disponíveis somente para consulta.</div>
         {% else %}
         <div class="alert alert-success">
             O cadastro da média é opcional. Se um item ficar sem média cadastrada,
@@ -138,11 +138,18 @@
                         type="date"
                         name="data_pesquisa_precos"
                         value="{% if pregao.data_pesquisa_precos %}{{ pregao.data_pesquisa_precos|date:'Y-m-d' }}{% endif %}"
-                        {% if somente_leitura %}readonly{% else %}required{% endif %}
+                        {% if somente_leitura and pregao.status != "finalizado" %}readonly{% else %}required{% endif %}
                     >
                     <div style="font-size:12px; color:#64748b; margin-top:4px;">
                         Data da pesquisa/orçamento estimado usada como referência nos contratos.
                     </div>
+                    {% if somente_leitura and pregao.status == "finalizado" %}
+                    <div class="actions" style="margin-top:8px;">
+                        <button class="btn btn-success" type="submit" name="acao" value="salvar_data_pesquisa">
+                            Salvar somente a data da pesquisa
+                        </button>
+                    </div>
+                    {% endif %}
                 </div>
             </div>
 
@@ -191,6 +198,11 @@
                 <button class="btn btn-success" type="submit">
                     Salvar Médias de Preços
                 </button>
+                {% if pregao.status == "finalizado" %}
+                <button class="btn btn-primary" type="submit" name="acao" value="salvar_data_pesquisa" formnovalidate>
+                    Salvar somente a data da pesquisa
+                </button>
+                {% endif %}
             </div>
             {% endif %}
         </form>

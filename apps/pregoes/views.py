@@ -1695,6 +1695,51 @@ def media_precos(request):
     if pregao_id:
         pregao = get_object_or_404(Pregao.objects.select_for_update() if request.method == "POST" else Pregao, id=pregao_id)
 
+        # A gravação exclusiva da data não passa pela sincronização de itens
+        # nem pela edição de preços. Vale para os dois tipos de certame,
+        # inclusive o Pregão Presencial finalizado, que segue em leitura
+        # para médias de preços e percentual de alerta.
+        if (
+            request.method == "POST"
+            and request.POST.get("acao") == "salvar_data_pesquisa"
+        ):
+            url_certame = f"{request.path}?pregao={pregao.id}"
+            if (
+                pregao.tipo_certame not in (
+                    Pregao.TIPO_PREGAO_PRESENCIAL,
+                    Pregao.TIPO_CHAMADA_PUBLICA,
+                )
+                or pregao.status not in (
+                    Pregao.STATUS_NAO_INICIADO,
+                    Pregao.STATUS_EM_ANDAMENTO,
+                    Pregao.STATUS_FINALIZADO,
+                )
+            ):
+                messages.error(request, "Não é possível alterar a data da pesquisa neste certame.")
+                return redirect(url_certame)
+
+            data_texto = request.POST.get("data_pesquisa_precos", "").strip()
+            if not data_texto:
+                messages.error(request, "Informe a data da pesquisa de preços do certame.")
+                return redirect(url_certame)
+
+            try:
+                nova_data = date.fromisoformat(data_texto)
+            except ValueError:
+                messages.error(request, "A data da pesquisa de preços é inválida.")
+                return redirect(url_certame)
+
+            if pregao.data_pesquisa_precos != nova_data:
+                pregao.data_pesquisa_precos = nova_data
+                pregao.save(update_fields=["data_pesquisa_precos", "atualizado_em"])
+
+            messages.success(
+                request,
+                f"Data da pesquisa de preços salva com sucesso: {nova_data:%d/%m/%Y}. "
+                "As médias de preços e o percentual de alerta não foram alterados.",
+            )
+            return redirect(url_certame)
+
         somente_leitura = not _certame_permite_alterar_media_precos(pregao)
         # Consulta de pregão finalizado não sincroniza nem altera itens históricos.
         if not somente_leitura:
