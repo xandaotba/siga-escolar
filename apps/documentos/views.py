@@ -5795,6 +5795,79 @@ def formatar_celula_tabela(
             run.font.size = Pt(tamanho_fonte)
             run.bold = negrito
 
+def _preencher_tabela_chamada(documento, contrato, itens):
+    """Usa as células e mesclagens da tabela original do item 1.2."""
+    from copy import deepcopy
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.table import Table, _Row
+
+    marcador = encontrar_paragrafo_placeholder(documento, "{{TABELA_ITENS}}")
+    if marcador is None:
+        raise ValueError("Marcador de itens ausente no modelo da Chamada Pública.")
+    elemento = marcador._p.getnext()
+    if elemento is None or elemento.tag != qn("w:tbl"):
+        raise ValueError("Atualize o modelo da Chamada Pública com a tabela do item 1.2.")
+    tabela = Table(elemento, documento)
+    linhas = list(tabela.rows)
+    if (len(linhas) < 4 or len(tabela.columns) != 8
+            or linhas[0].cells[3].text.strip() != "Marca"
+            or "Alimentos" not in linhas[0].cells[0].text
+            or "Valor total do Contrato" not in linhas[-1].cells[0].text):
+        raise ValueError("Estrutura inesperada na tabela do item 1.2.")
+
+    periodos = {}
+    resultados = ResultadoChamadaPublicaItem.objects.filter(
+        pregao=contrato.pregao, fornecedor=contrato.fornecedor,
+        status=ResultadoChamadaPublicaItem.STATUS_REGISTRADO,
+    ).select_related("projeto_item", "projeto")
+    for resultado in resultados:
+        prazo = (getattr(resultado.projeto_item, "cronograma_entrega", "") or "").strip()
+        if not prazo:
+            prazo = (getattr(resultado.projeto, "cronograma_entrega", "") or "").strip()
+        periodos.setdefault(resultado.item_id, set()).add(prazo)
+
+    def escrever(celula, texto):
+        paragrafo = celula.paragraphs[0]
+        runs = paragrafo.runs
+        if runs:
+            runs[0].text = str(texto)
+            for run in runs[1:]:
+                run.clear()
+        else:
+            paragrafo.add_run(str(texto))
+
+    marcador._p.getparent().remove(marcador._p)
+    for cabecalho in linhas[:2]:
+        props = cabecalho._tr.get_or_add_trPr()
+        if props.find(qn("w:tblHeader")) is None:
+            props.append(OxmlElement("w:tblHeader"))
+    modelo = linhas[2]._tr
+    total = linhas[-1]
+    for linha in linhas[2:-1]:
+        elemento.remove(linha._tr)
+    for numero, item in enumerate(itens, 1):
+        prazos = periodos.get(item.item_id, set())
+        periodo = ""
+        if not item.adjudicacao_reserva_id and len(prazos) == 1:
+            periodo = next(iter(prazos))
+        valores = (
+            numero, item.item.nome_item, item.unidade or "", item.marca or "",
+            formatar_quantidade_contrato_br(item.quantidade_contratada),
+            periodo, formatar_moeda_br(item.valor_unitario),
+            formatar_moeda_br(item.valor_total),
+        )
+        tr = deepcopy(modelo)
+        for p in tr.iter(qn("w:p")):
+            p.attrib.pop(qn("w14:paraId"), None)
+        total._tr.addprevious(tr)
+        linha = _Row(tr, tabela)
+        linha._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+        for celula, valor in zip(linha.cells, valores):
+            escrever(celula, valor)
+    escrever(total.cells[-1], formatar_moeda_br(contrato.valor_total))
+
+
 def inserir_tabela_itens_no_documento(documento, placeholder, itens):
     paragrafo = encontrar_paragrafo_placeholder(documento, placeholder)
 
@@ -7385,7 +7458,10 @@ def montar_documento_contrato_word(contrato):
     }
 
     substituir_placeholders_documento(documento, substituicoes)
-    inserir_tabela_itens_no_documento(documento, "{{TABELA_ITENS}}", itens)
+    if nome_modelo == "modelo_contrato_chamada_publica.docx":
+        _preencher_tabela_chamada(documento, contrato, itens)
+    else:
+        inserir_tabela_itens_no_documento(documento, "{{TABELA_ITENS}}", itens)
 
     placeholders_pendentes = encontrar_placeholders_pendentes_documento(documento)
 
